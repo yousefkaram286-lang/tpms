@@ -15,8 +15,17 @@ import {
   SEED_MACHINES,
   SEED_RECIPES,
   SEED_UNIT_COSTS,
-  SEED_PRODUCT_MACHINES
+  SEED_PRODUCT_MACHINES,
+  SEED_LINE_PRODUCTS
 } from '../constants/seed-data';
+import { Line } from '../models/line.model';
+import { Material } from '../models/material.model';
+import { LineProductMapping } from '../models/line-product.model';
+import { UnitCost } from '../models/unit-cost.model';
+import { computeFactoryConfigMigration } from '../utils/factory-config-migration.util';
+
+/** localStorage flag for the business-confirmed factory configuration reconciliation (Lines 1–5, conversions, Line↔Product mappings). */
+export const FACTORY_CONFIG_MIGRATION_KEY = 'tpms_factory_config_v6_migrated';
 
 @Injectable({
   providedIn: 'root'
@@ -39,6 +48,7 @@ export class DatabaseInitService {
           const isOutputMigrated = localStorage.getItem(OUTPUT_RELEASE_MIGRATION_KEY);
           const isPiecesPerPressMigrated = localStorage.getItem('tpms_db_piecesperpress_migrated');
           const isAdmixtureDeactivated = localStorage.getItem('tpms_db_admixture_deactivated');
+          const isFactoryConfigMigrated = localStorage.getItem(FACTORY_CONFIG_MIGRATION_KEY);
 
           const runPiecesPerPressMigration = (): Observable<boolean> => {
             if (isPiecesPerPressMigrated !== 'true') {
@@ -80,11 +90,19 @@ export class DatabaseInitService {
             return this.masterDataMigration.migrate().pipe(map(() => true));
           };
 
+          const runFactoryConfigMigration = (): Observable<boolean> => {
+            if (isFactoryConfigMigrated === 'true') {
+              return of(true);
+            }
+            console.log('[Init] Running Factory Configuration reconciliation (Lines 1–5, conversions, Line↔Product mappings)...');
+            return this.migrateFactoryConfig().pipe(map(() => true));
+          };
+
           if (isQualityMigrated !== 'true') {
             console.log('Migrating Quality Tests to V4 (adding decisionSource)...');
             return this.migrateQualityTests().pipe(switchMap(() => runPiecesPerPressMigration()));
           }
-          return runPiecesPerPressMigration();
+          return runPiecesPerPressMigration().pipe(switchMap(() => runFactoryConfigMigration()));
         };
 
         if (isSeededV3 === 'true') {
@@ -211,6 +229,7 @@ export class DatabaseInitService {
       ...SEED_RECIPES.map(recipe => this.storageService.add(STORE_NAMES.RECIPES, recipe)),
       ...SEED_UNIT_COSTS.map(cost => this.storageService.add(STORE_NAMES.UNIT_COSTS, cost)),
       ...SEED_PRODUCT_MACHINES.map(pm => this.storageService.add(STORE_NAMES.PRODUCT_MACHINES, pm)),
+      ...SEED_LINE_PRODUCTS.map(lp => this.storageService.add(STORE_NAMES.LINE_PRODUCTS, lp)),
     ];
 
     if (seedOperations.length === 0) {
@@ -274,6 +293,61 @@ export class DatabaseInitService {
           map(() => true),
           catchError(error => {
             console.error('Error during PiecesPerPress migration:', error);
+            return of(false);
+          })
+        );
+      })
+    );
+  }
+
+  /**
+   * Idempotent reconciliation to the BUSINESS-CONFIRMED factory configuration:
+   *   - Lines 1 … 5 (rename existing lin-001…003 in place, create lin-004/005)
+   *   - Sand.conversionKgPerM3 = 1625, Aggregate.conversionKgPerM3 = 1550
+   *     (backfilled ONLY when unset; operator-set values are never overwritten)
+   *   - Line ↔ Product mappings (Line 1/2 → all 7 products, Line 3/4 → Solid only,
+   *     Line 5 intentionally empty until the Interlock master is confirmed)
+   * Never deletes any records. Historical Production / Quality / Output Release
+   * records keep their stored kg totals and Line ids untouched.
+   */
+  private migrateFactoryConfig(): Observable<boolean> {
+    const now = new Date().toISOString();
+    return forkJoin([
+      this.storageService.getAll<Line>(STORE_NAMES.LINES),
+      this.storageService.getAll<Material>(STORE_NAMES.MATERIALS),
+      this.storageService.getAll<LineProductMapping>(STORE_NAMES.LINE_PRODUCTS),
+      this.storageService.getAll<UnitCost>(STORE_NAMES.UNIT_COSTS)
+    ]).pipe(
+      switchMap(([lines, materials, lineProducts, unitCosts]) => {
+        const plan = computeFactoryConfigMigration(lines, materials, lineProducts, unitCosts, { now });
+
+        const ops: Observable<any>[] = [
+          ...plan.lineUpdates.map(l => this.storageService.update(STORE_NAMES.LINES, l)),
+          ...plan.lineCreates.map(l => this.storageService.add(STORE_NAMES.LINES, l)),
+          ...plan.materialUpdates.map(m => this.storageService.update(STORE_NAMES.MATERIALS, m)),
+          ...plan.lineProductCreates.map(lp => this.storageService.add(STORE_NAMES.LINE_PRODUCTS, lp)),
+          ...plan.unitCostUpdates.map(c => this.storageService.update(STORE_NAMES.UNIT_COSTS, c))
+        ];
+
+        if (ops.length === 0) {
+          localStorage.setItem(FACTORY_CONFIG_MIGRATION_KEY, 'true');
+          return of(true);
+        }
+
+        return forkJoin(ops).pipe(
+          tap(() => {
+            console.log(
+              `Factory Config reconciliation complete: ` +
+              `${plan.lineUpdates.length} line(s) renamed, ${plan.lineCreates.length} line(s) created, ` +
+              `${plan.materialUpdates.length} conversion factor(s) backfilled, ` +
+              `${plan.lineProductCreates.length} Line↔Product mapping(s) added, ` +
+              `${plan.unitCostUpdates.length} unit cost(s) marked demo.`
+            );
+            localStorage.setItem(FACTORY_CONFIG_MIGRATION_KEY, 'true');
+          }),
+          map(() => true),
+          catchError(error => {
+            console.error('Error during Factory Config reconciliation:', error);
             return of(false);
           })
         );

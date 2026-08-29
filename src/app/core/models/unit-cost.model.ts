@@ -5,4 +5,6 @@ export interface UnitCost {
   unit: string;
   createdAt: string;
   updatedAt?: string;
+  /** TRUE for pre-loaded demo values that are NOT business-confirmed. */
+  demo?: boolean;
 }

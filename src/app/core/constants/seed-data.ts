@@ -7,6 +7,7 @@ import { Recipe } from '../models/recipe.model';
 import { UnitCost } from '../models/unit-cost.model';
 import { Material } from '../models/material.model';
 import { ProductMachineConfig } from '../models/product-machine.model';
+import { LineProductMapping } from '../models/line-product.model';
 
 const now = new Date().toISOString();
 
@@ -171,17 +172,51 @@ export const SEED_PRODUCTS: Product[] = VERIFIED_PRODUCTS.map(
 );
 
 export const SEED_MATERIALS: Material[] = [
-  { id: 'mat-001', name: 'Sand', unit: 'kg', active: true, createdAt: now },
-  { id: 'mat-002', name: 'Aggregate', unit: 'kg', active: true, createdAt: now },
+  { id: 'mat-001', name: 'Sand', unit: 'kg', conversionKgPerM3: 1625, active: true, createdAt: now },
+  { id: 'mat-002', name: 'Aggregate', unit: 'kg', conversionKgPerM3: 1550, active: true, createdAt: now },
   { id: 'mat-003', name: 'Cement', unit: 'kg', active: true, createdAt: now },
   { id: 'mat-004', name: 'Water', unit: 'L', active: true, createdAt: now },
   { id: 'mat-005', name: 'Admixture', unit: 'L', active: false, createdAt: now }
 ];
 
+// ============================================================================
+// BUSINESS-CONFIRMED FACTORY LINES (Toblat) — Lines 1 … 5, all active.
+// ----------------------------------------------------------------------------
+// Stable IDs lin-001 … lin-003 are kept so existing historical Production /
+// Quality / Output-release records keep referencing the same Line rows; only the
+// display names are normalized to 'Line 1' … 'Line 5' and lin-004 / lin-005 are
+// created. The old 'Line 1 - Heavy', 'Line 2 - Standard', 'Line 3 - Specialty'
+// names were demo-only.
+// ============================================================================
 export const SEED_LINES: Line[] = [
-  { id: 'lin-001', name: 'Line 1 - Heavy', active: true, createdAt: now },
-  { id: 'lin-002', name: 'Line 2 - Standard', active: true, createdAt: now },
-  { id: 'lin-003', name: 'Line 3 - Specialty', active: true, createdAt: now }
+  { id: 'lin-001', name: 'Line 1', active: true, createdAt: now },
+  { id: 'lin-002', name: 'Line 2', active: true, createdAt: now },
+  { id: 'lin-003', name: 'Line 3', active: true, createdAt: now },
+  { id: 'lin-004', name: 'Line 4', active: true, createdAt: now },
+  { id: 'lin-005', name: 'Line 5', active: true, createdAt: now }
+];
+
+// ============================================================================
+// BUSINESS-APPROVED LINE ↔ PRODUCT MAPPINGS (Toblat).
+// ----------------------------------------------------------------------------
+// Line 1 → all 7 verified current products
+// Line 2 → all 7 verified current products
+// Line 3 → Solid 10 + Solid 12 only
+// Line 4 → Solid 10 + Solid 12 only
+// Line 5 → Interlock ONLY — the Interlock product definition is still
+//          UNCONFIRMED and is intentionally NOT invented, so Line 5 starts with
+//          NO selectable products until the factory approves the Interlock
+//          master. No unapproved Block/Solid product may ever appear on Line 5.
+// ============================================================================
+const ALL_VERIFIED_PRODUCT_IDS = VERIFIED_PRODUCTS.map(p => p.id);
+const SOLID_PRODUCT_IDS = ['prd-004', 'prd-005']; // Solid 12, Solid 10
+
+export const SEED_LINE_PRODUCTS: LineProductMapping[] = [
+  ...ALL_VERIFIED_PRODUCT_IDS.map(productId => ({ id: `lpm-lin-001-${productId}`, lineId: 'lin-001', productId, createdAt: now })),
+  ...ALL_VERIFIED_PRODUCT_IDS.map(productId => ({ id: `lpm-lin-002-${productId}`, lineId: 'lin-002', productId, createdAt: now })),
+  ...SOLID_PRODUCT_IDS.map(productId => ({ id: `lpm-lin-003-${productId}`, lineId: 'lin-003', productId, createdAt: now })),
+  ...SOLID_PRODUCT_IDS.map(productId => ({ id: `lpm-lin-004-${productId}`, lineId: 'lin-004', productId, createdAt: now }))
+  // lin-005 intentionally has NO mapping rows until Interlock is confirmed.
 ];
 
 export const SEED_SHIFTS: Shift[] = [
@@ -203,11 +238,11 @@ export const SEED_MACHINES: Machine[] = [
 export const SEED_RECIPES: Recipe[] = [];
 
 export const SEED_UNIT_COSTS: UnitCost[] = [
-  { id: 'cst-001', materialId: 'mat-001', unitCost: 15, unit: 'ton', createdAt: now },
-  { id: 'cst-002', materialId: 'mat-002', unitCost: 20, unit: 'ton', createdAt: now },
-  { id: 'cst-003', materialId: 'mat-003', unitCost: 80, unit: 'ton', createdAt: now },
-  { id: 'cst-004', materialId: 'mat-004', unitCost: 2, unit: 'm3', createdAt: now },
-  { id: 'cst-005', materialId: 'mat-005', unitCost: 5, unit: 'L', createdAt: now }
+  { id: 'cst-001', materialId: 'mat-001', unitCost: 15, unit: 'ton', demo: true, createdAt: now },
+  { id: 'cst-002', materialId: 'mat-002', unitCost: 20, unit: 'ton', demo: true, createdAt: now },
+  { id: 'cst-003', materialId: 'mat-003', unitCost: 80, unit: 'ton', demo: true, createdAt: now },
+  { id: 'cst-004', materialId: 'mat-004', unitCost: 2, unit: 'm3', demo: true, createdAt: now },
+  { id: 'cst-005', materialId: 'mat-005', unitCost: 5, unit: 'L', demo: true, createdAt: now }
 ];
 
 /**

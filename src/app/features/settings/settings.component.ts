@@ -16,7 +16,7 @@ import { MatTabsModule } from '@angular/material/tabs';
         icon="settings"
       ></app-page-header>
 
-      <nav mat-tab-nav-bar class="settings-tabs">
+      <nav mat-tab-nav-bar class="settings-tabs" [tabPanel]="tabPanel">
         <a mat-tab-link
            *ngFor="let link of links"
            [routerLink]="link.path"
@@ -25,6 +25,8 @@ import { MatTabsModule } from '@angular/material/tabs';
           {{link.label}}
         </a>
       </nav>
+
+      <mat-tab-nav-panel #tabPanel></mat-tab-nav-panel>
 
       <div class="settings-content">
         <router-outlet></router-outlet>

@@ -16,6 +16,7 @@ import { ProductionService } from '../../core/services/production.service';
 import { ProductionSessionService } from '../../core/services/production-session.service';
 import { ProductService } from '../../core/services/product.service';
 import { LineService } from '../../core/services/line.service';
+import { LineProductService } from '../../core/services/line-product.service';
 import { ShiftService } from '../../core/services/shift.service';
 import { MachineService } from '../../core/services/machine.service';
 import { ProductMachineService } from '../../core/services/product-machine.service';
@@ -26,6 +27,7 @@ import { Line } from '../../core/models/line.model';
 import { Shift } from '../../core/models/shift.model';
 import { Machine } from '../../core/models/machine.model';
 import { ProductMachineConfig } from '../../core/models/product-machine.model';
+import { LineProductMapping } from '../../core/models/line-product.model';
 import { ProductionViewDialogComponent } from './production-view-dialog.component';
 import { ProductionUtil, SubmissionGuard } from '../../core/utils/production.util';
 import { MasterDataUtil } from '../../core/utils/master-data.util';
@@ -800,6 +802,7 @@ export class ProductionComponent implements OnInit {
   private shiftService = inject(ShiftService);
   private machineService = inject(MachineService);
   private pmService = inject(ProductMachineService);
+  private lineProductService = inject(LineProductService);
 
   productionForm!: FormGroup;
   saving = false;
@@ -817,6 +820,7 @@ export class ProductionComponent implements OnInit {
   allMachines: Machine[] = [];
   filteredMachines: Machine[] = [];
   configs: ProductMachineConfig[] = [];
+  lineProducts: LineProductMapping[] = [];
   
   // Data Maps for fast lookup
   productsMap = new Map<string, Product>();
@@ -929,6 +933,7 @@ export class ProductionComponent implements OnInit {
   onLineChange(): void {
     const lineId = this.productionForm.get('lineId')?.value;
     this.filteredMachines = this.allMachines.filter(m => m.lineId === lineId && m.active);
+    this.applyLineProductFilter(lineId);
     
     const machineCtrl = this.productionForm.get('machineId');
     if (machineCtrl) {
@@ -939,7 +944,39 @@ export class ProductionComponent implements OnInit {
     }
 
     // Reset items because machine config might change
-    this.items.controls.forEach((_, i) => this.updateRowConfig(i));
+    this.items.controls.forEach((_, i) => {
+      if (!this.isProductAllowed(this.items.at(i).get('productId')?.value)) {
+        this.items.at(i).get('productId')?.setValue('');
+      }
+      this.updateRowConfig(i);
+    });
+  }
+
+  /**
+   * Filters the selectable products for the chosen line using the approved
+   * Line ↔ Product mappings. A line with no approved mapping (e.g. Line 5
+   * until the Interlock master is confirmed) exposes NO products, so no
+   * unapproved Block/Solid can ever be picked on it.
+   */
+  private applyLineProductFilter(lineId: string): void {
+    const allActive = this.productsMap.size > 0
+      ? this.allActiveProducts()
+      : [];
+    const allowed = new Set(
+      this.lineProducts.filter(lp => lp.lineId === lineId).map(lp => lp.productId)
+    );
+    this.activeProducts = allActive.filter(p => allowed.has(p.id));
+  }
+
+  private allActiveProducts(): Product[] {
+    return [...this.productsMap.values()].filter(p => p.active);
+  }
+
+  private isProductAllowed(productId: string | null | undefined): boolean {
+    if (!productId) {
+      return true; // empty selection never needs resetting
+    }
+    return this.activeProducts.some(p => p.id === productId);
   }
 
   onMachineChange(): void {
@@ -1465,14 +1502,16 @@ export class ProductionComponent implements OnInit {
       this.lineService.getAll(),
       this.shiftService.getAll(),
       this.machineService.getAll(),
-      this.pmService.getAll()
+      this.pmService.getAll(),
+      this.lineProductService.getAll()
     ]).subscribe({
-      next: ([products, lines, shifts, machines, configs]) => {
+      next: ([products, lines, shifts, machines, configs, lineProducts]) => {
         this.activeProducts = products.filter(p => p.active);
         this.activeLines = lines.filter(l => l.active);
         this.activeShifts = shifts.filter(s => s.active);
         this.allMachines = machines;
         this.configs = configs;
+        this.lineProducts = lineProducts;
 
         // Populate maps
         products.forEach(p => this.productsMap.set(p.id, p));

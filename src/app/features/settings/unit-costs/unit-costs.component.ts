@@ -58,6 +58,14 @@ import { EmptyStateComponent } from '../../../shared/components/empty-state/empt
         </div>
 
         <ng-container *ngIf="!loading">
+          <div *ngIf="hasDemoCosts" class="demo-banner">
+            <mat-icon class="demo-banner-icon">warning_amber</mat-icon>
+            <span>
+              Pre-loaded <strong>DEMO / UNVERIFIED</strong> values — they are NOT confirmed by the factory
+              and must be reviewed and confirmed before any operational cost analysis. Edit or delete them at any time.
+            </span>
+          </div>
+
           <app-empty-state
             *ngIf="!unitCosts.length && !searchTerm"
             icon="attach_money"
@@ -86,7 +94,10 @@ import { EmptyStateComponent } from '../../../shared/components/empty-state/empt
 
               <ng-container matColumnDef="unitCost">
                 <th mat-header-cell *matHeaderCellDef> Unit Cost </th>
-                <td mat-cell *matCellDef="let element"> {{element.unitCost | number:'1.2-2'}} </td>
+                <td mat-cell *matCellDef="let element">
+                  <span class="cost-value">{{element.unitCost | number:'1.2-2'}}</span>
+                  <span *ngIf="element.demo" class="demo-chip" title="Demo / unverified value">DEMO</span>
+                </td>
               </ng-container>
 
               <ng-container matColumnDef="unit">
@@ -134,6 +145,10 @@ import { EmptyStateComponent } from '../../../shared/components/empty-state/empt
     .clear-btn { width: 28px; height: 28px; padding: 4px; display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); }
     .clear-btn mat-icon { font-size: 16px; width: 16px; height: 16px; }
     .section-content { flex: 1; background: var(--surface); border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); overflow: hidden; display: flex; flex-direction: column; }
+    .demo-banner { display: flex; align-items: flex-start; gap: var(--space-3); margin: var(--space-4) var(--space-4) 0; padding: var(--space-3) var(--space-4); background: var(--warning-light, rgba(245, 158, 11, 0.12)); border: 1px solid var(--warning, #f59e0b); border-radius: var(--radius-md); color: var(--text-primary); font-size: var(--text-sm); }
+    .demo-banner-icon { color: var(--warning, #f59e0b); font-size: 20px; width: 20px; height: 20px; flex-shrink: 0; }
+    .cost-value { font-variant-numeric: tabular-nums; }
+    .demo-chip { display: inline-block; margin-left: var(--space-2); padding: 2px 8px; border-radius: 999px; background: var(--warning, #f59e0b); color: #fff; font-size: 10px; font-weight: var(--weight-semibold); letter-spacing: 0.5px; text-transform: uppercase; vertical-align: middle; }
     .table-container { overflow-x: auto; }
     .loading-state { padding: var(--space-8); text-align: center; color: var(--text-secondary); }
     .actions-col { width: 120px; text-align: right; white-space: nowrap; }
@@ -155,6 +170,10 @@ export class UnitCostsComponent implements OnInit {
   
   loading = true;
   searchTerm = '';
+
+  get hasDemoCosts(): boolean {
+    return this.unitCosts.some(u => u.demo === true);
+  }
   
   displayedColumns: string[] = ['material', 'unitCost', 'unit', 'createdAt', 'actions'];
 
