@@ -76,7 +76,7 @@ export interface ProductionViewDialogData {
               <span class="detail-label">Produced</span>
               <span class="detail-value produced-value">{{ data.record.produced | number }}</span>
             </div>
-            <div class="detail-item" *ngIf="data.session">
+            <div class="detail-item" *ngIf="data.session && data.session.releasedOutput != null">
               <span class="detail-label">Released Output</span>
               <span class="detail-value released-value">{{ data.session.releasedOutput | number }}</span>
             </div>

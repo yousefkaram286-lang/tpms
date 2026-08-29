@@ -73,30 +73,78 @@ import { ProductDialogComponent } from './product-dialog.component';
           <div class="table-container" *ngIf="filteredProducts.length > 0">
             <table mat-table [dataSource]="filteredProducts" class="tpms-table">
               <ng-container matColumnDef="name">
-                <th mat-header-cell *matHeaderCellDef> Product Name </th>
+                <th mat-header-cell *matHeaderCellDef> Product </th>
                 <td mat-cell *matCellDef="let element"> 
-                  <div class="font-medium text-primary">{{element.name}}</div>
+                  <div class="font-medium text-primary">{{element.name}}
+                    <span *ngIf="element.nameAr" class="name-ar">({{element.nameAr}})</span>
+                  </div>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="type">
+                <th mat-header-cell *matHeaderCellDef> Type </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.type">{{element.type}}</span>
+                  <span *ngIf="!element.type" class="unconfigured">Not configured</span>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="dimensions">
+                <th mat-header-cell *matHeaderCellDef> Dimensions </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.dimensions">{{element.dimensions}}</span>
+                  <span *ngIf="!element.dimensions" class="unconfigured">Not configured</span>
                 </td>
               </ng-container>
 
               <ng-container matColumnDef="standardStrength">
-                <th mat-header-cell *matHeaderCellDef> Standard Strength </th>
-                <td mat-cell *matCellDef="let element"> {{element.standardStrength}} </td>
+                <th mat-header-cell *matHeaderCellDef> Compression Std </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.standardStrength != null && element.standardStrength > 0">{{element.standardStrength}}</span>
+                  <span *ngIf="element.standardStrength == null || element.standardStrength <= 0" class="unconfigured">Not configured</span>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="piecesPerPress">
+                <th mat-header-cell *matHeaderCellDef> Pieces / Press </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.piecesPerPress != null && element.piecesPerPress > 0">{{element.piecesPerPress}}</span>
+                  <span *ngIf="element.piecesPerPress == null || element.piecesPerPress <= 0" class="unconfigured">Not configured</span>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="standardHeight">
+                <th mat-header-cell *matHeaderCellDef> Std Height </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.standardHeight != null && element.standardHeight > 0">{{element.standardHeight}}</span>
+                  <span *ngIf="element.standardHeight == null || element.standardHeight <= 0" class="unconfigured">Not configured</span>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="standardWeight">
+                <th mat-header-cell *matHeaderCellDef> Std Weight (kg) </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.standardWeight != null && element.standardWeight > 0">{{element.standardWeight}}</span>
+                  <span *ngIf="element.standardWeight == null || element.standardWeight <= 0" class="unconfigured">Not configured</span>
+                </td>
+              </ng-container>
+
+              <ng-container matColumnDef="productArea">
+                <th mat-header-cell *matHeaderCellDef> Product Area </th>
+                <td mat-cell *matCellDef="let element">
+                  <span *ngIf="element.productArea != null && element.productArea > 0">{{element.productArea}}</span>
+                  <span *ngIf="element.productArea == null || element.productArea <= 0" class="unconfigured">Not configured</span>
+                </td>
               </ng-container>
 
               <ng-container matColumnDef="status">
-                <th mat-header-cell *matHeaderCellDef> Status </th>
+                <th mat-header-cell *matHeaderCellDef> Active </th>
                 <td mat-cell *matCellDef="let element">
                   <app-status-badge 
                     [variant]="element.active ? 'success' : 'neutral'" 
                     [label]="element.active ? 'Active' : 'Inactive'">
                   </app-status-badge>
                 </td>
-              </ng-container>
-
-              <ng-container matColumnDef="createdAt">
-                <th mat-header-cell *matHeaderCellDef> Created </th>
-                <td mat-cell *matCellDef="let element"> {{element.createdAt | date:'shortDate'}} </td>
               </ng-container>
 
               <ng-container matColumnDef="actions">
@@ -246,6 +294,18 @@ import { ProductDialogComponent } from './product-dialog.component';
       color: var(--error);
       background: var(--error-light);
     }
+
+    .name-ar {
+      color: var(--text-secondary);
+      font-size: var(--text-xs);
+      font-weight: var(--weight-normal);
+    }
+
+    .unconfigured {
+      color: var(--text-tertiary);
+      font-style: italic;
+      font-size: var(--text-xs);
+    }
   `]
 })
 export class ProductsComponent implements OnInit {
@@ -258,7 +318,7 @@ export class ProductsComponent implements OnInit {
   loading = true;
   searchTerm = '';
   
-  displayedColumns: string[] = ['name', 'standardStrength', 'status', 'createdAt', 'actions'];
+  displayedColumns: string[] = ['name', 'type', 'dimensions', 'piecesPerPress', 'standardHeight', 'standardWeight', 'productArea', 'standardStrength', 'status', 'actions'];
 
   ngOnInit(): void {
     this.loadProducts();

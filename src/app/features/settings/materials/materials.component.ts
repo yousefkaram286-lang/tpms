@@ -52,8 +52,16 @@ import { Material } from '../../../core/models/material.model';
           </ng-container>
 
           <ng-container matColumnDef="unit">
-            <th mat-header-cell *matHeaderCellDef> Unit </th>
+            <th mat-header-cell *matHeaderCellDef> Production Unit </th>
             <td mat-cell *matCellDef="let element"> {{element.unit}} </td>
+          </ng-container>
+
+          <ng-container matColumnDef="conversionKgPerM3">
+            <th mat-header-cell *matHeaderCellDef> Kg / m³ </th>
+            <td mat-cell *matCellDef="let element">
+              <span *ngIf="element.conversionKgPerM3 != null && element.conversionKgPerM3 > 0">{{element.conversionKgPerM3}}</span>
+              <span *ngIf="element.conversionKgPerM3 == null || element.conversionKgPerM3 <= 0" class="unconfigured">Not set</span>
+            </td>
           </ng-container>
 
           <ng-container matColumnDef="status">
@@ -118,6 +126,12 @@ import { Material } from '../../../core/models/material.model';
     .action-btn { color: var(--text-secondary); transform: scale(0.9); }
     .action-btn:hover { color: var(--accent); background: var(--accent-light); }
     .delete-btn:hover { color: var(--error); background: var(--error-light); }
+
+    .unconfigured {
+      color: var(--text-tertiary);
+      font-style: italic;
+      font-size: var(--text-xs);
+    }
   `]
 })
 export class MaterialsSettingsComponent implements OnInit {
@@ -127,7 +141,7 @@ export class MaterialsSettingsComponent implements OnInit {
 
   materials: Material[] = [];
   filteredMaterials: Material[] = [];
-  displayedColumns: string[] = ['name', 'unit', 'status', 'actions'];
+  displayedColumns: string[] = ['name', 'unit', 'conversionKgPerM3', 'status', 'actions'];
   loading = true;
   searchTerm = '';
 

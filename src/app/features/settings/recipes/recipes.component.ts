@@ -81,7 +81,10 @@ import { EmptyStateComponent } from '../../../shared/components/empty-state/empt
               <ng-container matColumnDef="product">
                 <th mat-header-cell *matHeaderCellDef> Product </th>
                 <td mat-cell *matCellDef="let element"> 
-                  <div class="font-medium text-primary">{{getProductName(element.productId)}}</div>
+                  <div class="font-medium text-primary">
+                    {{getProductName(element.productId)}}
+                    <span class="demo-badge" *ngIf="element.demo">demo</span>
+                  </div>
                 </td>
               </ng-container>
 
@@ -146,6 +149,18 @@ import { EmptyStateComponent } from '../../../shared/components/empty-state/empt
     .action-btn:hover { color: var(--accent); background: var(--accent-light); }
     .delete-btn:hover { color: var(--error); background: var(--error-light); }
     .materials-list-text { max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; color: var(--text-secondary); }
+
+    .demo-badge {
+      margin-left: 8px;
+      padding: 2px 6px;
+      border-radius: var(--radius-sm);
+      background: var(--warning-light, #fff3e0);
+      color: var(--warning, #ef6c00);
+      font-size: var(--text-xs);
+      font-weight: var(--weight-medium);
+      vertical-align: middle;
+      text-transform: uppercase;
+    }
   `]
 })
 export class RecipesComponent implements OnInit {

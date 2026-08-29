@@ -21,6 +21,8 @@ import { ShiftService } from '../../core/services/shift.service';
 import { RecipeService } from '../../core/services/recipe.service';
 import { UnitCostService } from '../../core/services/unit-cost.service';
 import { MaterialService } from '../../core/services/material.service';
+import { SubmissionGuard } from '../../core/utils/production.util';
+import { MaterialConversionUtil } from '../../core/utils/material-conversion.util';
 
 import { MaterialRecord, MaterialTransactionItem } from '../../core/models/material-record.model';
 import { Product } from '../../core/models/product.model';
@@ -30,11 +32,29 @@ import { Recipe } from '../../core/models/recipe.model';
 import { UnitCost } from '../../core/models/unit-cost.model';
 import { Material } from '../../core/models/material.model';
 
+/**
+ * Corrected Materials business model:
+ * Entry = Line/day (Date + Line required; Shift / Product / Operator optional
+ * metadata). MixCount = total mixer batches for the Line/day. Actual per-mix
+ * quantities (Cement kg/Mix, Sand kg/Mix, Aggregate kg/Mix, Water L/Mix) are
+ * entered by the operator; the DAILY ACTUAL TOTAL is CALCULATED as
+ * MixCount × Actual per mix. Never derived from Presses/PiecesPerPress/
+ * ProducedQuantity. The Standard Recipe is reference-only and never overwrites
+ * Actual per mix; its values are snapshotted at entry time so later Recipe
+ * master edits never alter history.
+ */
+const CANONICAL_MATERIALS: { name: string; unit: string }[] = [
+  { name: 'Cement', unit: 'kg' },
+  { name: 'Sand', unit: 'kg' },
+  { name: 'Aggregate', unit: 'kg' },
+  { name: 'Water', unit: 'L' }
+];
+
 @Component({
   selector: 'app-materials',
   standalone: true,
   imports: [
-    CommonModule, 
+    CommonModule,
     ReactiveFormsModule,
     FormsModule,
     MatTableModule,
@@ -43,14 +63,14 @@ import { Material } from '../../core/models/material.model';
     MatDatepickerModule,
     MatNativeDateModule,
     MatDialogModule,
-    PageHeaderComponent, 
+    PageHeaderComponent,
     EmptyStateComponent
   ],
   template: `
     <div class="materials-container">
       <app-page-header
         title="Materials"
-        subtitle="Record actual material usage and compare with recipe values"
+        subtitle="Daily actual mix usage — Line/day totals from MixCount × actual per mix"
         icon="inventory_2"
       ></app-page-header>
 
@@ -58,9 +78,9 @@ import { Material } from '../../core/models/material.model';
         <!-- Entry Form Section -->
         <div class="card entry-card">
           <div class="card-header">
-            <h3>Material Entry</h3>
+            <h3>Material Entry (Line / Day)</h3>
           </div>
-          
+
           <form [formGroup]="materialsForm" class="card-body tpms-form">
             <div class="form-row header-row">
               <div class="form-group">
@@ -74,15 +94,6 @@ import { Material } from '../../core/models/material.model';
               </div>
 
               <div class="form-group">
-                <label>Shift *</label>
-                <select formControlName="shiftId" class="form-control" [class.is-invalid]="isInvalid('shiftId')">
-                  <option value="" disabled>Select Shift</option>
-                  <option *ngFor="let shift of activeShifts" [value]="shift.id">{{ shift.name }}</option>
-                </select>
-                <div class="invalid-feedback" *ngIf="isInvalid('shiftId')">Shift is required.</div>
-              </div>
-
-              <div class="form-group">
                 <label>Line *</label>
                 <select formControlName="lineId" class="form-control" [class.is-invalid]="isInvalid('lineId')">
                   <option value="" disabled>Select Line</option>
@@ -92,52 +103,60 @@ import { Material } from '../../core/models/material.model';
               </div>
 
               <div class="form-group">
-                <label>Product *</label>
-                <select formControlName="productId" class="form-control" (change)="onProductChange()" [class.is-invalid]="isInvalid('productId')">
-                  <option value="" disabled>Select Product</option>
+                <label>Shift (optional)</label>
+                <select formControlName="shiftId" class="form-control">
+                  <option value="">None</option>
+                  <option *ngFor="let shift of activeShifts" [value]="shift.id">{{ shift.name }}</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Product (optional)</label>
+                <select formControlName="productId" class="form-control" (change)="onProductChange()">
+                  <option value="">None — enter actual values directly</option>
                   <option *ngFor="let product of activeProducts" [value]="product.id">{{ product.name }}</option>
                 </select>
                 <div class="invalid-feedback" *ngIf="isInvalid('productId')">Product is required.</div>
               </div>
 
               <div class="form-group">
-                <label>Mix Count *</label>
+                <label>Mix Count * (mixes)</label>
                 <input type="number" formControlName="mixCount" class="form-control" (input)="onMixCountChange()" [class.is-invalid]="isInvalid('mixCount')" min="1">
                 <div class="invalid-feedback" *ngIf="isInvalid('mixCount')">Mix Count is required and must be > 0.</div>
               </div>
 
               <div class="form-group">
-                <label>Operator *</label>
-                <input type="text" formControlName="operator" class="form-control" [class.is-invalid]="isInvalid('operator')" placeholder="Operator name">
-                <div class="invalid-feedback" *ngIf="isInvalid('operator')">Operator is required.</div>
+                <label>Operator (optional)</label>
+                <input type="text" formControlName="operator" class="form-control" placeholder="Operator name">
               </div>
             </div>
 
             <!-- Warnings -->
-            <div class="warning-alert mt-4" *ngIf="noRecipeWarning">
-              <mat-icon>warning</mat-icon>
-              <span>No recipe is configured for this product. Please configure a recipe in Settings before recording materials.</span>
+            <div class="warning-alert mt-2" *ngIf="recipeInfo">
+              <mat-icon>info</mat-icon>
+              <span>No standard recipe — enter actual per-mix values directly (recipe is reference only, never required).</span>
             </div>
-            
-            <div class="warning-alert mt-2" *ngIf="missingCostsWarning">
+
+            <div class="warning-alert mt-2" *ngIf="costWarnings.length > 0">
               <mat-icon>warning</mat-icon>
-              <span>Cannot calculate material cost. No unit cost configured for some materials.</span>
+              <span>{{ costWarnings.join(' · ') }} Cost is deferred for those materials.</span>
             </div>
 
             <hr class="divider">
 
-            <!-- Recipe Materials Table -->
+            <!-- Per-Mix Material Table -->
             <div class="recipe-section" *ngIf="materials.length > 0">
-              <h4 class="section-title">Recipe Details</h4>
+              <h4 class="section-title">Actual Per Mix × Mix Count → Daily Total</h4>
               <div class="table-responsive">
                 <table class="tpms-table materials-input-table">
                   <thead>
                     <tr>
                       <th>Material</th>
                       <th>Unit</th>
-                      <th>Recipe / Mix</th>
-                      <th>Theoretical</th>
-                      <th>Actual *</th>
+                      <th>Standard / Mix</th>
+                      <th>Actual / Mix *</th>
+                      <th>Standard Daily</th>
+                      <th>Total Actual</th>
                       <th>Variance</th>
                       <th>Unit Cost</th>
                       <th>Material Cost</th>
@@ -145,25 +164,34 @@ import { Material } from '../../core/models/material.model';
                   </thead>
                   <tbody formArrayName="materials">
                     <tr *ngFor="let item of materials.controls; let i = index" [formGroupName]="i">
-                      <td><span class="font-medium">{{ item.get('material')?.value }}</span></td>
+                      <td><span class="font-medium">{{ item.get('materialName')?.value }}</span></td>
                       <td>{{ item.get('unit')?.value }}</td>
-                      <td>{{ item.get('recipePerMix')?.value }}</td>
-                      <td>{{ item.get('theoreticalQuantity')?.value }}</td>
                       <td>
-                        <input type="number" formControlName="actualQuantity" class="form-control actual-input" (input)="onActualChange(i)" [class.is-invalid]="item.get('actualQuantity')?.invalid && item.get('actualQuantity')?.touched" min="0">
+                        <span>{{ formatPerMix(item.get('perMixStandard')?.value) }}</span>
+                        <span *ngIf="!item.get('perMixStandard')?.value" class="text-muted">—</span>
+                      </td>
+                      <td>
+                        <input type="number" formControlName="perMixActual" class="form-control actual-input" (input)="onPerMixChange(i)" [class.is-invalid]="item.get('perMixActual')?.invalid && item.get('perMixActual')?.touched" min="0" placeholder="0">
+                      </td>
+                      <td>{{ formatPerMix(item.get('theoreticalQuantity')?.value) }}</td>
+                      <td>
+                        <span class="font-bold">{{ formatPerMix(item.get('actualQuantity')?.value) }}</span>
                       </td>
                       <td>
                         <span class="variance-badge" [ngClass]="getVarianceClass(item.get('variance')?.value)">
-                          {{ (item.get('variance')?.value > 0 ? '+' : '') + item.get('variance')?.value }}
+                          {{ (item.get('variance')?.value > 0 ? '+' : '') + formatPerMix(item.get('variance')?.value) }}
                         </span>
                       </td>
-                      <td>{{ item.get('unitCost')?.value | number:'1.2-2' }}</td>
+                      <td>
+                        <span *ngIf="item.get('dimensionOk')?.value">{{ item.get('unitCost')?.value | number:'1.2-4' }} / {{ item.get('unit')?.value }}</span>
+                        <span *ngIf="!item.get('dimensionOk')?.value" class="text-muted" title="Unit cost not compatible with operational unit">N/A</span>
+                      </td>
                       <td>{{ item.get('totalCost')?.value | number:'1.2-2' }}</td>
                     </tr>
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colspan="7" class="text-right font-medium">Total Material Cost:</td>
+                      <td colspan="8" class="text-right font-medium">Total Material Cost:</td>
                       <td class="font-bold text-lg text-primary">{{ getTotalCost() | number:'1.2-2' }}</td>
                     </tr>
                   </tfoot>
@@ -173,7 +201,7 @@ import { Material } from '../../core/models/material.model';
 
             <div class="form-actions">
               <button type="button" class="btn-secondary" (click)="confirmClear()">Clear</button>
-              <button type="button" class="btn-primary" (click)="saveMaterials()" [disabled]="materialsForm.invalid || saving || noRecipeWarning || missingCostsWarning || materials.length === 0">
+              <button type="button" class="btn-primary" (click)="saveMaterials()" [disabled]="materialsForm.invalid || saving || materials.length === 0">
                 {{ saving ? 'Saving...' : 'Save Materials' }}
               </button>
             </div>
@@ -191,10 +219,10 @@ import { Material } from '../../core/models/material.model';
               </div>
             </div>
           </div>
-          
+
           <div class="card-body p-0">
             <div *ngIf="loadingHistory" class="loading-state">Loading history...</div>
-            
+
             <app-empty-state
               *ngIf="!loadingHistory && !filteredHistory.length"
               icon="inventory_2"
@@ -210,9 +238,9 @@ import { Material } from '../../core/models/material.model';
                   <td mat-cell *matCellDef="let element"> {{element.date | date:'shortDate'}} </td>
                 </ng-container>
 
-                <ng-container matColumnDef="product">
-                  <th mat-header-cell *matHeaderCellDef> Product </th>
-                  <td mat-cell *matCellDef="let element"> <span class="font-medium text-primary">{{getProductName(element.productId)}}</span> </td>
+                <ng-container matColumnDef="line">
+                  <th mat-header-cell *matHeaderCellDef> Line </th>
+                  <td mat-cell *matCellDef="let element"> <span class="font-medium text-primary">{{getLineName(element.lineId)}}</span> </td>
                 </ng-container>
 
                 <ng-container matColumnDef="shift">
@@ -220,9 +248,9 @@ import { Material } from '../../core/models/material.model';
                   <td mat-cell *matCellDef="let element"> {{getShiftName(element.shiftId)}} </td>
                 </ng-container>
 
-                <ng-container matColumnDef="line">
-                  <th mat-header-cell *matHeaderCellDef> Line </th>
-                  <td mat-cell *matCellDef="let element"> {{getLineName(element.lineId)}} </td>
+                <ng-container matColumnDef="product">
+                  <th mat-header-cell *matHeaderCellDef> Product </th>
+                  <td mat-cell *matCellDef="let element"> {{getProductName(element.productId)}} </td>
                 </ng-container>
 
                 <ng-container matColumnDef="mixCount">
@@ -232,14 +260,14 @@ import { Material } from '../../core/models/material.model';
 
                 <ng-container matColumnDef="totalCost">
                   <th mat-header-cell *matHeaderCellDef> Total Cost </th>
-                  <td mat-cell *matCellDef="let element"> 
+                  <td mat-cell *matCellDef="let element">
                     <span class="cost-badge">{{element.totalCost | number:'1.2-2'}}</span>
                   </td>
                 </ng-container>
 
                 <ng-container matColumnDef="operator">
                   <th mat-header-cell *matHeaderCellDef> Operator </th>
-                  <td mat-cell *matCellDef="let element"> {{element.operator}} </td>
+                  <td mat-cell *matCellDef="let element"> {{element.operator || '—'}} </td>
                 </ng-container>
 
                 <ng-container matColumnDef="actions">
@@ -283,7 +311,6 @@ import { Material } from '../../core/models/material.model';
       margin: 0 auto;
     }
 
-    /* ── Card Base ─────────────────────────────────── */
     .card {
       background: var(--surface);
       border-radius: var(--radius-xl);
@@ -315,24 +342,17 @@ import { Material } from '../../core/models/material.model';
     .card-body { padding: var(--space-6); }
     .p-0 { padding: 0 !important; }
     .mt-2 { margin-top: var(--space-2) !important; }
-    .mt-4 { margin-top: var(--space-4) !important; }
     .text-right { text-align: right !important; }
+    .text-muted { color: var(--text-tertiary); }
 
-    /* ── Form ──────────────────────────────────────── */
     .tpms-form {
       display: flex;
       flex-direction: column;
       gap: var(--space-5);
     }
 
-    .form-row {
-      display: grid;
-      gap: var(--space-4);
-    }
-
-    .header-row {
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    }
+    .form-row { display: grid; gap: var(--space-4); }
+    .header-row { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 
     .form-group {
       display: flex;
@@ -420,7 +440,6 @@ import { Material } from '../../core/models/material.model';
       letter-spacing: 0.05em;
     }
 
-    /* ── Materials Input Table ─────────────────────── */
     .materials-input-table {
       width: 100%;
       border-collapse: collapse;
@@ -446,7 +465,6 @@ import { Material } from '../../core/models/material.model';
       }
 
       tr:last-child td { border-bottom: none; }
-
       tr:hover td { background: var(--surface-alt); }
     }
 
@@ -487,7 +505,6 @@ import { Material } from '../../core/models/material.model';
       border-top: 1px solid var(--border-subtle);
     }
 
-    /* ── History Section ───────────────────────────── */
     .history-header {
       display: flex;
       justify-content: space-between;
@@ -529,7 +546,6 @@ import { Material } from '../../core/models/material.model';
     }
 
     .search-icon { color: var(--text-tertiary); font-size: 18px; width: 18px; height: 18px; }
-
     .history-table { width: 100%; }
 
     .cost-badge {
@@ -562,7 +578,6 @@ import { Material } from '../../core/models/material.model';
       font-size: var(--text-sm);
     }
 
-    /* ── Mat Table Overrides ───────────────────────── */
     ::ng-deep .tpms-table {
       background: transparent;
 
@@ -597,7 +612,6 @@ import { Material } from '../../core/models/material.model';
       }
     }
 
-    /* ── Dark Mode Overrides ──────────────────────── */
     :host-context([data-theme="dark"]) {
       .cost-badge { background: rgba(99, 102, 241, 0.15); }
       .warning-alert { border-color: rgba(245, 158, 11, 0.2); }
@@ -622,9 +636,19 @@ export class MaterialsComponent implements OnInit {
 
   materialsForm!: FormGroup;
   saving = false;
+  private submissionGuard = new SubmissionGuard();
 
-  noRecipeWarning = false;
-  missingCostsWarning = false;
+  /**
+   * Identity of the CURRENT logical save attempt. Generated once when a NEW
+   * submission begins, reused while the save is uncertain/failed, cleared
+   * after a confirmed successful save or an explicit reset.
+   * Never derived from business content — a later legitimate entry with
+   * identical values must still create a separate record.
+   */
+  private pendingSubmissionId: string | null = null;
+
+  recipeInfo = false;
+  costWarnings: string[] = [];
 
   // Master Data
   activeProducts: Product[] = [];
@@ -632,7 +656,7 @@ export class MaterialsComponent implements OnInit {
   activeShifts: Shift[] = [];
   unitCosts: UnitCost[] = [];
   activeMaterials: Material[] = [];
-  
+
   // Maps for history resolution
   productsMap = new Map<string, Product>();
   linesMap = new Map<string, Line>();
@@ -643,21 +667,22 @@ export class MaterialsComponent implements OnInit {
   filteredHistory: MaterialRecord[] = [];
   loadingHistory = true;
   searchTerm = '';
-  historyColumns: string[] = ['date', 'product', 'shift', 'line', 'mixCount', 'totalCost', 'operator', 'actions'];
+  historyColumns: string[] = ['date', 'line', 'shift', 'product', 'mixCount', 'totalCost', 'operator', 'actions'];
 
   ngOnInit(): void {
     this.initForm();
+    this.buildCanonicalRows();
     this.loadMasterData();
   }
 
   private initForm(): void {
     this.materialsForm = this.fb.group({
       date: [new Date(), Validators.required],
-      shiftId: ['', Validators.required],
       lineId: ['', Validators.required],
-      productId: ['', Validators.required],
+      shiftId: [''],
+      productId: [''],
       mixCount: [null, [Validators.required, Validators.min(1)]],
-      operator: ['', Validators.required],
+      operator: [''],
       notes: [''],
       materials: this.fb.array([])
     });
@@ -672,45 +697,68 @@ export class MaterialsComponent implements OnInit {
     return !!(control && control.invalid && (control.dirty || control.touched));
   }
 
+  /** The 4 canonical rows are always present — actual per-mix is the input. */
+  private buildCanonicalRows(): void {
+    this.materials.clear();
+    CANONICAL_MATERIALS.forEach(m => {
+      const matDef = this.activeMaterials.find(x => x.name.toLowerCase() === m.name.toLowerCase());
+      this.materials.push(this.fb.group({
+        materialId: [matDef?.id ?? ''],
+        materialName: [m.name],
+        unit: [m.unit],
+        perMixStandard: [0],
+        perMixActual: [null, [Validators.required, Validators.min(0)]],
+        theoreticalQuantity: [0],
+        actualQuantity: [0],
+        variance: [0],
+        dimensionOk: [false],
+        unitCost: [0],
+        totalCost: [0]
+      }));
+    });
+  }
+
   private loadMasterData(): void {
     this.loadingHistory = true;
 
-    // Load active products
     this.productService.getAll().subscribe(products => {
       this.activeProducts = products.filter(p => p.active);
       products.forEach(p => this.productsMap.set(p.id, p));
       this.checkMasterDataLoaded();
     });
 
-    // Load active lines
     this.lineService.getAll().subscribe(lines => {
       this.activeLines = lines.filter(l => l.active);
       lines.forEach(l => this.linesMap.set(l.id, l));
       this.checkMasterDataLoaded();
     });
 
-    // Load active shifts
     this.shiftService.getAll().subscribe(shifts => {
       this.activeShifts = shifts.filter(s => s.active);
       shifts.forEach(s => this.shiftsMap.set(s.id, s));
       this.checkMasterDataLoaded();
     });
 
-    // Load unit costs
     this.unitCostService.getAll().subscribe(costs => {
       this.unitCosts = costs;
       this.checkMasterDataLoaded();
     });
 
-    // Load active materials
     this.materialService.getAll().subscribe(materials => {
       this.activeMaterials = materials.filter(m => m.active);
+      // Re-resolve canonical row material ids once master materials arrive.
+      this.materials.controls.forEach(row => {
+        const name = row.get('materialName')?.value;
+        const matDef = this.activeMaterials.find(x => x.name.toLowerCase() === name.toLowerCase());
+        if (matDef) row.get('materialId')?.setValue(matDef.id);
+      });
+      this.recomputeAll();
       this.checkMasterDataLoaded();
     });
   }
 
   private checkMasterDataLoaded(): void {
-    if (this.productsMap.size >= 0 && this.linesMap.size >= 0 && this.shiftsMap.size >= 0 && this.unitCosts.length >= 0 && this.activeMaterials.length >= 0) {
+    if (this.activeMaterials.length >= 0) {
       this.loadHistory();
     }
   }
@@ -729,107 +777,115 @@ export class MaterialsComponent implements OnInit {
     });
   }
 
-  getProductName(id: string): string { return this.productsMap.get(id)?.name || 'Unknown'; }
-  getLineName(id: string): string { return this.linesMap.get(id)?.name || 'Unknown'; }
-  getShiftName(id: string): string { return this.shiftsMap.get(id)?.name || 'Unknown'; }
+  getProductName(id: string | undefined): string { return (id && this.productsMap.get(id)?.name) || '—'; }
+  getLineName(id: string | undefined): string { return (id && this.linesMap.get(id)?.name) || '—'; }
+  getShiftName(id: string | undefined): string { return (id && this.shiftsMap.get(id)?.name) || '—'; }
 
   onProductChange(): void {
     const productId = this.materialsForm.get('productId')?.value;
-    if (!productId) return;
-
-    this.materials.clear();
-    this.noRecipeWarning = false;
-    this.missingCostsWarning = false;
+    if (!productId) {
+      this.recipeInfo = false;
+      // Reference standard cleared; actual per mix is never touched.
+      this.materials.controls.forEach(row => row.get('perMixStandard')?.setValue(0));
+      this.recomputeAll();
+      return;
+    }
 
     this.recipeService.getByProduct(productId).subscribe(recipes => {
       if (!recipes || recipes.length === 0) {
-        this.noRecipeWarning = true;
+        this.recipeInfo = true;
+        this.materials.controls.forEach(row => row.get('perMixStandard')?.setValue(0));
+        this.recomputeAll();
         return;
       }
+      this.recipeInfo = false;
       const recipe = recipes[0];
-      this.populateMaterialsFromRecipe(recipe);
-    });
-  }
-
-  private populateMaterialsFromRecipe(recipe: Recipe): void {
-    const mixCount = this.materialsForm.get('mixCount')?.value || 0;
-    
-    const tryAddMaterial = (materialId: string, materialName: string, recipeVal: number | undefined) => {
-      if (recipeVal && recipeVal > 0) {
-        const costConfig = this.unitCosts.find(c => c.materialId === materialId);
-        if (!costConfig) {
-          this.missingCostsWarning = true;
-          // We will still add the row but with cost 0, the warning will block save
-        }
-        
-        const uCost = costConfig ? costConfig.unitCost : 0;
-        const matDef = this.activeMaterials.find(m => m.id === materialId);
-        const unit = costConfig ? costConfig.unit : (matDef ? matDef.unit : 'kg');
-
-        const theo = this.materialsService.calculateTheoretical(recipeVal, mixCount);
-
-        const group = this.fb.group({
-          materialId: [materialId],
-          material: [materialName], // Keep the old control name for the template binding for now
-          materialName: [materialName],
-          unit: [unit],
-          recipePerMix: [recipeVal],
-          theoreticalQuantity: [theo],
-          actualQuantity: [null, [Validators.required, Validators.min(0)]],
-          variance: [0],
-          unitCost: [uCost],
-          totalCost: [0]
-        });
-        
-        this.materials.push(group);
-      }
-    };
-
-    if (recipe.items) {
-      recipe.items.forEach(item => {
-        const matDef = this.activeMaterials.find(m => m.id === item.materialId);
-        if (matDef) {
-          tryAddMaterial(item.materialId, matDef.name, item.quantity);
-        }
+      // Standard/Mix snapshot → reference only; actual per mix unchanged.
+      this.materials.controls.forEach(row => {
+        const materialId = row.get('materialId')?.value;
+        const recipeItem = recipe.items?.find(r => r.materialId === materialId);
+        row.get('perMixStandard')?.setValue(recipeItem ? recipeItem.quantity : 0);
       });
-    }
+      this.recomputeAll();
+    });
   }
 
   onMixCountChange(): void {
-    const mixCount = this.materialsForm.get('mixCount')?.value || 0;
-    
-    // Recalculate theoretical for all rows
-    this.materials.controls.forEach(ctrl => {
-      const recipeVal = ctrl.get('recipePerMix')?.value || 0;
-      const theo = this.materialsService.calculateTheoretical(recipeVal, mixCount);
-      ctrl.get('theoreticalQuantity')?.setValue(theo);
-      
-      // Also update variance
-      const actual = ctrl.get('actualQuantity')?.value;
-      if (actual !== null && actual !== undefined) {
-        const variance = this.materialsService.calculateVariance(actual, theo);
-        ctrl.get('variance')?.setValue(variance);
-      }
-    });
+    this.recomputeAll();
   }
 
-  onActualChange(index: number): void {
+  onPerMixChange(index: number): void {
+    this.recomputeRow(index);
+  }
+
+  /** Recomputes every row + warnings (mix count changed, product/recipe changed). */
+  private recomputeAll(): void {
+    this.materials.controls.forEach((_, i) => this.recomputeRow(i));
+  }
+
+  private recomputeRow(index: number): void {
     const row = this.materials.at(index);
-    const actual = row.get('actualQuantity')?.value || 0;
-    const theo = row.get('theoreticalQuantity')?.value || 0;
-    const uCost = row.get('unitCost')?.value || 0;
+    const mixCount = this.materialsForm.get('mixCount')?.value || 0;
+    const perMixStandard = row.get('perMixStandard')?.value || 0;
+    const perMixActual = row.get('perMixActual')?.value;
+    const materialId = row.get('materialId')?.value;
+    const unit = row.get('unit')?.value;
 
-    const variance = this.materialsService.calculateVariance(actual, theo);
-    const cost = this.materialsService.calculateMaterialCost(actual, uCost);
+    const theoreticalQuantity = this.materialsService.calculateTheoretical(perMixStandard, mixCount);
+    row.get('theoreticalQuantity')?.setValue(theoreticalQuantity);
 
+    if (perMixActual === null || perMixActual === undefined || perMixActual === '') {
+      row.get('actualQuantity')?.setValue(0);
+      row.get('variance')?.setValue(-theoreticalQuantity);
+      row.get('totalCost')?.setValue(0);
+      return;
+    }
+
+    const actualQuantity = this.materialsService.calculateDailyTotal(perMixActual, mixCount);
+    const variance = this.materialsService.calculateVariance(actualQuantity, theoreticalQuantity);
+
+    // Cost safety: dimension-compatible unit cost only — else deferred + warned.
+    const costConfig = materialId ? this.unitCosts.find(c => c.materialId === materialId) : undefined;
+    const resolved = MaterialConversionUtil.perUnitPriceFromConfig(
+      costConfig?.unitCost ?? 0,
+      costConfig?.unit,
+      unit
+    );
+
+    row.get('actualQuantity')?.setValue(actualQuantity);
     row.get('variance')?.setValue(variance);
-    row.get('totalCost')?.setValue(cost);
+    row.get('dimensionOk')?.setValue(resolved.compatible);
+    row.get('unitCost')?.setValue(resolved.compatible ? resolved.pricePerOperationalUnit : 0);
+    row.get('totalCost')?.setValue(resolved.compatible
+      ? this.materialsService.calculateMaterialCost(actualQuantity, resolved.pricePerOperationalUnit)
+      : 0);
+
+    this.buildCostWarnings();
+  }
+
+  private buildCostWarnings(): void {
+    const warnings: string[] = [];
+    this.materials.controls.forEach(row => {
+      const name = row.get('materialName')?.value;
+      const unit = row.get('unit')?.value;
+      const materialId = row.get('materialId')?.value;
+      if (!row.get('dimensionOk')?.value) {
+        const cfg = materialId ? this.unitCosts.find(c => c.materialId === materialId) : undefined;
+        warnings.push(name + (cfg ? ` (unit cost in ${cfg.unit} ≠ ${unit})` : ' (no unit cost)'));
+      }
+    });
+    this.costWarnings = warnings;
   }
 
   getVarianceClass(variance: number): string {
     if (variance > 0) return 'variance-positive';
     if (variance < 0) return 'variance-negative';
     return 'variance-zero';
+  }
+
+  formatPerMix(value: number): string {
+    if (value === null || value === undefined || Number.isNaN(value)) return '0';
+    return Number.isInteger(value) ? String(value) : Number(value.toFixed(2)).toString();
   }
 
   getTotalCost(): number {
@@ -842,13 +898,13 @@ export class MaterialsComponent implements OnInit {
       this.filteredHistory = [...this.history];
       return;
     }
-    
+
     const term = this.searchTerm.toLowerCase();
-    this.filteredHistory = this.history.filter(record => 
+    this.filteredHistory = this.history.filter(record =>
       this.getProductName(record.productId).toLowerCase().includes(term) ||
       this.getLineName(record.lineId).toLowerCase().includes(term) ||
       this.getShiftName(record.shiftId).toLowerCase().includes(term) ||
-      record.operator.toLowerCase().includes(term)
+      (record.operator || '').toLowerCase().includes(term)
     );
   }
 
@@ -869,52 +925,95 @@ export class MaterialsComponent implements OnInit {
   }
 
   resetForm(): void {
+    this.pendingSubmissionId = null; // explicit reset → next entry is a NEW transaction
     this.materialsForm.reset();
     this.materialsForm.get('date')?.setValue(new Date());
-    this.materialsForm.get('shiftId')?.setValue('');
     this.materialsForm.get('lineId')?.setValue('');
     this.materialsForm.get('productId')?.setValue('');
-    this.materials.clear();
-    this.noRecipeWarning = false;
-    this.missingCostsWarning = false;
+    this.recipeInfo = false;
+    this.costWarnings = [];
+    this.buildCanonicalRows();
   }
 
   saveMaterials(): void {
-    if (this.materialsForm.invalid || this.noRecipeWarning || this.missingCostsWarning) {
+    if (this.materialsForm.invalid) {
       this.materialsForm.markAllAsTouched();
       return;
+    }
+
+    if (!this.submissionGuard.acquire()) {
+      return; // Double-click blocked
     }
 
     this.saving = true;
     const formValue = this.materialsForm.value;
 
-    const materialsArray: MaterialTransactionItem[] = this.materials.controls.map(c => c.getRawValue());
+    const materialsArray: MaterialTransactionItem[] = this.materials.controls.map(c => ({
+      materialId: c.get('materialId')?.value || '',
+      materialName: c.get('materialName')?.value,
+      unit: c.get('unit')?.value,
+      perMixStandard: c.get('perMixStandard')?.value || 0,
+      perMixActual: c.get('perMixActual')?.value ?? 0,
+      theoreticalQuantity: c.get('theoreticalQuantity')?.value || 0,
+      actualQuantity: c.get('actualQuantity')?.value || 0,
+      variance: c.get('variance')?.value || 0,
+      dimensionOk: !!c.get('dimensionOk')?.value,
+      unitCost: c.get('unitCost')?.value || 0,
+      totalCost: c.get('totalCost')?.value || 0
+    }));
+
+    // Cache the submission id across retries of the SAME logical attempt.
+    if (!this.pendingSubmissionId) {
+      this.pendingSubmissionId = this.newSubmissionId();
+    }
+    const idForThisAttempt = this.pendingSubmissionId;
 
     const record: MaterialRecord = {
-      id: crypto.randomUUID(),
-      date: formValue.date.toISOString(),
-      shiftId: formValue.shiftId,
+      id: `material_sub_${idForThisAttempt}`,
+      date: this.formatDate(formValue.date),
       lineId: formValue.lineId,
-      productId: formValue.productId,
+      shiftId: formValue.shiftId || undefined,
+      productId: formValue.productId || undefined,
       mixCount: formValue.mixCount,
-      operator: formValue.operator.trim(),
+      operator: (formValue.operator || '').trim() || undefined,
       notes: formValue.notes,
       materials: materialsArray,
       totalCost: this.getTotalCost(),
       createdAt: new Date().toISOString()
     };
 
-    this.materialsService.create(record).subscribe({
+    this.materialsService.createIdempotent(record).subscribe({
       next: () => {
         this.saving = false;
+        this.submissionGuard.release();
+        this.pendingSubmissionId = null; // confirmed saved → next entry is new
         this.resetForm();
         this.loadHistory();
       },
       error: (err) => {
         console.error(err);
         this.saving = false;
+        this.submissionGuard.release();
+        // pendingSubmissionId intentionally KEPT → retry reuses the same id
       }
     });
+  }
+
+  private newSubmissionId(): string {
+    // Identity of the save attempt — never derived from business content.
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  private formatDate(d: Date): string {
+    // Local calendar date (YYYY-MM-DD) — toISOString() would shift the day
+    // by the UTC offset.
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
 
   deleteRecord(record: MaterialRecord): void {
@@ -934,13 +1033,17 @@ export class MaterialsComponent implements OnInit {
   }
 
   viewDetails(record: MaterialRecord): void {
+    const conversionFactors = new Map<string, number>();
+    this.activeMaterials.forEach(m => { if (m.conversionKgPerM3) conversionFactors.set(m.id, m.conversionKgPerM3); });
+
     this.dialog.open(MaterialsDetailsDialogComponent, {
-      width: '700px',
+      width: '860px',
       data: {
         record,
         productName: this.getProductName(record.productId),
         lineName: this.getLineName(record.lineId),
-        shiftName: this.getShiftName(record.shiftId)
+        shiftName: this.getShiftName(record.shiftId),
+        conversionFactors
       }
     });
   }

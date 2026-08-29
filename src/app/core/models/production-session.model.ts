@@ -28,7 +28,13 @@ export interface ProductionSession {
   shiftId: string;
   lineId: string;
   supervisor: string;
-  releasedOutput: number;            // actual released quantity for the session
+  /**
+   * @deprecated Preserved for backward compatibility only.
+   * Migrated to OutputRelease store (dataSource: LEGACY_AMBIGUOUS_SESSION).
+   * Do NOT use for new reads — query the OutputRelease store instead.
+   * Will be removed in a future release once all reads use OutputRelease.
+   */
+  releasedOutput?: number;           // deprecated legacy — new sessions omit this field
   overtime: boolean;
   overtimeHours: number;             // 0 when overtime = false
   dailyLineTime: DailyLineTimeEntry[]; // per-line downtime/overtime entries

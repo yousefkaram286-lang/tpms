@@ -2,7 +2,7 @@ export interface Production {
   id: string;
   sessionId?: string;       // links to ProductionSession; absent on legacy records
   date: string;
-  shiftId: string;
+  shiftId: string;              // '' when shift not captured (optional input)
   lineId: string;
   machineId?: string;       // Optional for backward compatibility with older records
   supervisor: string;

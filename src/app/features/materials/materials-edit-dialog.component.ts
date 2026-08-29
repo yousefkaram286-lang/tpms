@@ -13,9 +13,11 @@ import { MaterialsService } from '../../core/services/materials.service';
   template: `
     <h2 mat-dialog-title>Edit Materials Transaction</h2>
     <mat-dialog-content>
-      
+
       <div class="info-banner">
-        Note: You are editing historical actual values. Costs and variance will recalculate based on the historical unit costs from the time this record was created.
+        Editing historical ACTUAL per-mix values only. The standard recipe
+        snapshot and mix count remain unchanged, and totals recalculate as
+        Actual-per-mix × MixCount.
       </div>
 
       <div class="details-grid mt-3">
@@ -35,26 +37,31 @@ import { MaterialsService } from '../../core/services/materials.service';
             <thead>
               <tr>
                 <th>Material</th>
-                <th>Theoretical</th>
-                <th>Actual *</th>
+                <th>Std / Mix</th>
+                <th>Actual / Mix *</th>
+                <th>Actual Total</th>
                 <th>Variance</th>
-                <th>Cost (Historical)</th>
+                <th>Cost</th>
               </tr>
             </thead>
             <tbody formArrayName="materials">
               <tr *ngFor="let item of materials.controls; let i = index" [formGroupName]="i">
-                <td><span class="font-medium">{{ item.get('materialName')?.value || item.get('material')?.value }}</span></td>
-                <td>{{ item.get('theoreticalQuantity')?.value }} {{ item.get('unit')?.value }}</td>
+                <td><span class="font-medium">{{ item.get('materialName')?.value }}</span></td>
+                <td>{{ item.get('perMixStandard')?.value }} {{ item.get('unit')?.value }}/mix</td>
                 <td>
-                  <input type="number" formControlName="actualQuantity" class="form-control actual-input" (input)="onActualChange(i)" min="0"
-                         [class.is-invalid]="item.get('actualQuantity')?.invalid && item.get('actualQuantity')?.touched">
+                  <input type="number" formControlName="perMixActual" class="form-control actual-input" (input)="onActualChange(i)" min="0"
+                         [class.is-invalid]="item.get('perMixActual')?.invalid && item.get('perMixActual')?.touched">
                 </td>
+                <td><span class="font-bold">{{ item.get('actualQuantity')?.value }} {{ item.get('unit')?.value }}</span></td>
                 <td>
                   <span class="variance-badge" [ngClass]="getVarianceClass(item.get('variance')?.value)">
-                    {{ (item.get('variance')?.value > 0 ? '+' : '') + item.get('variance')?.value }}
+                    {{ (item.get('variance')?.value > 0 ? '+' : '') + (item.get('variance')?.value ?? 0) }}
                   </span>
                 </td>
-                <td>{{ item.get('totalCost')?.value | number:'1.2-2' }} (&#64;{{ item.get('unitCost')?.value }}/{{item.get('unit')?.value}})</td>
+                <td>
+                  <span *ngIf="item.get('dimensionOk')?.value">{{ item.get('totalCost')?.value | number:'1.2-2' }}</span>
+                  <span *ngIf="!item.get('dimensionOk')?.value" class="text-muted">N/A</span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -81,7 +88,7 @@ import { MaterialsService } from '../../core/services/materials.service';
       font-size: var(--text-sm);
       font-weight: var(--weight-medium);
     }
-    
+
     .details-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -94,6 +101,8 @@ import { MaterialsService } from '../../core/services/materials.service';
     .detail-item { display: flex; flex-direction: column; }
     .detail-label { font-size: var(--text-xs); color: var(--text-secondary); text-transform: uppercase; }
     .detail-value { font-size: var(--text-sm); color: var(--text-primary); margin-top: 2px; }
+
+    .text-muted { color: var(--text-tertiary); }
 
     .edit-table { width: 100%; border-collapse: collapse; }
     .edit-table th { background: var(--surface-alt); text-align: left; padding: var(--space-2) var(--space-3); font-size: var(--text-sm); font-weight: var(--weight-semibold); border-bottom: 1px solid var(--border); }
@@ -145,12 +154,13 @@ export class MaterialsEditDialogComponent implements OnInit {
       this.materials.push(this.fb.group({
         materialId: [item.materialId],
         materialName: [item.materialName],
-        material: [item.materialName], // Fallback if still using material
         unit: [item.unit],
-        recipePerMix: [item.recipePerMix],
+        perMixStandard: [item.perMixStandard],
+        perMixActual: [item.perMixActual, [Validators.required, Validators.min(0)]],
         theoreticalQuantity: [item.theoreticalQuantity],
-        actualQuantity: [item.actualQuantity, [Validators.required, Validators.min(0)]],
+        actualQuantity: [item.actualQuantity],
         variance: [item.variance],
+        dimensionOk: [item.dimensionOk],
         unitCost: [item.unitCost],
         totalCost: [item.totalCost]
       }));
@@ -159,15 +169,25 @@ export class MaterialsEditDialogComponent implements OnInit {
 
   onActualChange(index: number): void {
     const row = this.materials.at(index);
-    const actual = row.get('actualQuantity')?.value || 0;
+    const perMixActual = row.get('perMixActual')?.value;
+    const mixCount = this.data.record.mixCount;
     const theo = row.get('theoreticalQuantity')?.value || 0;
-    const uCost = row.get('unitCost')?.value || 0;
 
+    if (perMixActual === null || perMixActual === undefined || perMixActual === '') {
+      row.get('actualQuantity')?.setValue(0);
+      row.get('variance')?.setValue(-theo);
+      row.get('totalCost')?.setValue(0);
+      return;
+    }
+
+    const actual = this.materialsService.calculateDailyTotal(perMixActual, mixCount);
     const variance = this.materialsService.calculateVariance(actual, theo);
-    const cost = this.materialsService.calculateMaterialCost(actual, uCost);
+    const dimensional = !!row.get('dimensionOk')?.value;
+    const unitCost = row.get('unitCost')?.value || 0;
 
+    row.get('actualQuantity')?.setValue(actual);
     row.get('variance')?.setValue(variance);
-    row.get('totalCost')?.setValue(cost);
+    row.get('totalCost')?.setValue(dimensional ? this.materialsService.calculateMaterialCost(actual, unitCost) : 0);
   }
 
   getVarianceClass(variance: number): string {
@@ -183,17 +203,28 @@ export class MaterialsEditDialogComponent implements OnInit {
 
   save(): void {
     if (this.editForm.invalid) return;
-    
-    // Construct updated materials array
-    const updatedMaterials: MaterialTransactionItem[] = this.materials.controls.map(c => c.getRawValue());
-    
+
+    const updatedMaterials: MaterialTransactionItem[] = this.materials.controls.map(c => ({
+      materialId: c.get('materialId')?.value || '',
+      materialName: c.get('materialName')?.value,
+      unit: c.get('unit')?.value,
+      perMixStandard: c.get('perMixStandard')?.value || 0,
+      perMixActual: c.get('perMixActual')?.value ?? 0,
+      theoreticalQuantity: c.get('theoreticalQuantity')?.value || 0,
+      actualQuantity: c.get('actualQuantity')?.value || 0,
+      variance: c.get('variance')?.value || 0,
+      dimensionOk: !!c.get('dimensionOk')?.value,
+      unitCost: c.get('unitCost')?.value || 0,
+      totalCost: c.get('totalCost')?.value || 0
+    }));
+
     const updatedRecord: MaterialRecord = {
       ...this.data.record,
       materials: updatedMaterials,
       totalCost: this.getTotalCost(),
       updatedAt: new Date().toISOString()
     };
-    
+
     this.materialsService.update(updatedRecord).subscribe(() => {
       this.dialogRef.close(true);
     });

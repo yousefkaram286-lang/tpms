@@ -36,6 +36,13 @@ import { Material } from '../../../core/models/material.model';
           <label>Unit *</label>
           <input type="text" formControlName="unit" class="form-control" [class.is-invalid]="isInvalid('unit')" placeholder="e.g. kg, L, ton">
           <div class="invalid-feedback" *ngIf="isInvalid('unit')">Unit is required.</div>
+          <p class="hint-text">Production unit — e.g. kg, L for Water, ton for cbs / aggregate.</p>
+        </div>
+
+        <div class="form-group">
+          <label>Conversion (kg per m³)</label>
+          <input type="number" formControlName="conversionKgPerM3" class="form-control" [class.is-invalid]="isInvalid('conversionKgPerM3')" placeholder="Optional — no default value">
+          <div class="invalid-feedback" *ngIf="isInvalid('conversionKgPerM3')">Must be greater than 0 when provided.</div>
         </div>
 
         <div class="form-group slide-toggle-group mt-3">
@@ -78,6 +85,7 @@ export class MaterialDialogComponent implements OnInit {
     this.materialForm = this.fb.group({
       name: [this.data?.material?.name || '', Validators.required],
       unit: [this.data?.material?.unit || '', Validators.required],
+      conversionKgPerM3: [this.data?.material?.conversionKgPerM3 ?? null, [Validators.min(0.01)]],
       active: [this.data?.material?.active ?? true]
     });
   }

@@ -1,5 +1,5 @@
 import { User } from '../models/user.model';
-import { Product } from '../models/product.model';
+import { Product, ProductType } from '../models/product.model';
 import { Line } from '../models/line.model';
 import { Shift } from '../models/shift.model';
 import { Machine } from '../models/machine.model';
@@ -15,18 +15,167 @@ export const SEED_USERS: User[] = [
   { id: 'usr-002', username: 'user', password: 'user123', role: 'User', displayName: 'Factory User', active: true, email: 'user@tpms.factory', department: 'Production' }
 ];
 
-export const SEED_PRODUCTS: Product[] = [
-  { id: 'prd-001', name: 'Block 20', piecesPerPress: 5, standardStrength: 15, active: true, createdAt: now },
-  { id: 'prd-002', name: 'Block 15', piecesPerPress: 6, standardStrength: 12, active: true, createdAt: now },
-  { id: 'prd-003', name: 'Interlock', piecesPerPress: 12, standardStrength: 35, active: true, createdAt: now }
+// ============================================================================
+// VERIFIED FACTORY MASTER DATA (Toblat)
+// ----------------------------------------------------------------------------
+// Business-confirmed values ONLY. Anything not confirmed stays unset — it is
+// surfaced as "Not configured" / CONFIGURATION_REQUIRED and NEVER invented.
+//
+// Field notes:
+//  - compressionStandard is stored on the Product model as `standardStrength`
+//    (the per-product Compression Standard). It is read per product — there is
+//    NO name-string matching for compression logic anywhere.
+//  - standardWeight is always stored in KILOGRAMS for every product
+//    (Solid 12 = 3.7 kg, Solid 10 = 2.5 kg, Blocks 24/19/14/13/12 kg).
+//    No mixed g/kg units are ever used.
+//  - Product Area is always configured (business-confirmed): Solid 12 = 300,
+//    Solid 10 = 200, Blocks 1000/800/600/480/400.
+//  - density / dimensions on the SOLID products are intentionally NOT
+//    configured until the factory approves them.
+//  - PiecesPerPress may be fractional (10.5 … 22.5) and must NEVER be rounded;
+//    Produced = Presses × PiecesPerPress.
+//
+// Stable ID policy (used by the idempotent migration too):
+//  - prd-001 'Block 20' / prd-002 'Block 15' reuse the existing legacy IDs so
+//    historical Production / Quality / Recipe / Release references stay valid.
+//  - prd-004 … prd-008 are genuinely new products; IDs follow the prd-NNN
+//    project convention.
+// ============================================================================
+
+export interface VerifiedProductSeed {
+  id: string;
+  name: string;
+  nameAr?: string;
+  type: ProductType;
+  piecesPerPress: number;
+  compressionStandard: number;
+  standardHeight: number;
+  standardWeight?: number;
+  productArea?: number;
+  dimensions?: string;
+  densityKgPerM3?: number;
+  /** Recognized existing names so the migration can normalize a matching record instead of creating a duplicate. */
+  legacyNames?: string[];
+}
+
+export const VERIFIED_PRODUCTS: VerifiedProductSeed[] = [
+  {
+    id: 'prd-004',
+    name: 'Solid 12',
+    nameAr: 'مصمت 12',
+    type: 'SOLID',
+    piecesPerPress: 64,
+    compressionStandard: 180,
+    standardHeight: 12,
+    standardWeight: 3.7,
+    productArea: 300,
+    legacyNames: ['Solid 12', 'مصمت 12']
+  },
+  {
+    id: 'prd-005',
+    name: 'Solid 10',
+    nameAr: 'مصمت 10',
+    type: 'SOLID',
+    piecesPerPress: 80,
+    compressionStandard: 180,
+    standardHeight: 10,
+    standardWeight: 2.5,
+    productArea: 200,
+    legacyNames: ['Solid 10', 'مصمت 10']
+  },
+  {
+    id: 'prd-006',
+    name: 'Block 25',
+    nameAr: 'بلوك 25',
+    type: 'BLOCK',
+    piecesPerPress: 10.5,
+    compressionStandard: 70,
+    standardHeight: 25,
+    standardWeight: 24,
+    productArea: 1000,
+    dimensions: '40 × 20 × 25 cm',
+    densityKgPerM3: 1200,
+    legacyNames: ['Block 25', 'بلوك 25']
+  },
+  {
+    id: 'prd-001',
+    name: 'Block 20',
+    nameAr: 'بلوك 20',
+    type: 'BLOCK',
+    piecesPerPress: 12.5,
+    compressionStandard: 70,
+    standardHeight: 20,
+    standardWeight: 19,
+    productArea: 800,
+    dimensions: '40 × 20 × 20 cm',
+    densityKgPerM3: 1200,
+    legacyNames: ['Block 20', 'بلوك 20']
+  },
+  {
+    id: 'prd-002',
+    name: 'Block 15',
+    nameAr: 'بلوك 15',
+    type: 'BLOCK',
+    piecesPerPress: 16.5,
+    compressionStandard: 70,
+    standardHeight: 15,
+    standardWeight: 14,
+    productArea: 600,
+    dimensions: '40 × 20 × 15 cm',
+    densityKgPerM3: 1150,
+    legacyNames: ['Block 15', 'بلوك 15']
+  },
+  {
+    id: 'prd-007',
+    name: 'Block 12',
+    nameAr: 'بلوك 12',
+    type: 'BLOCK',
+    piecesPerPress: 18.5,
+    compressionStandard: 70,
+    standardHeight: 12,
+    standardWeight: 13,
+    productArea: 480,
+    dimensions: '40 × 20 × 12 cm',
+    densityKgPerM3: 1350,
+    legacyNames: ['Block 12', 'بلوك 12']
+  },
+  {
+    id: 'prd-008',
+    name: 'Block 10',
+    nameAr: 'بلوك 10',
+    type: 'BLOCK',
+    piecesPerPress: 22.5,
+    compressionStandard: 70,
+    standardHeight: 10,
+    standardWeight: 12,
+    productArea: 400,
+    dimensions: '40 × 20 × 10 cm',
+    densityKgPerM3: 1500,
+    legacyNames: ['Block 10', 'بلوك 10']
+  }
 ];
+
+/**
+ * Known demo products that were part of the original demo seed (e.g. 'Interlock').
+ * The migration deactivates them so they never appear as selectable factory products.
+ */
+export const DEMO_LEGACY_PRODUCT_NAMES = ['Interlock'];
+
+export const SEED_PRODUCTS: Product[] = VERIFIED_PRODUCTS.map(
+  ({ legacyNames, compressionStandard, ...rest }) => ({
+    ...rest,
+    standardStrength: compressionStandard,
+    active: true,
+    createdAt: now
+  })
+);
 
 export const SEED_MATERIALS: Material[] = [
   { id: 'mat-001', name: 'Sand', unit: 'kg', active: true, createdAt: now },
   { id: 'mat-002', name: 'Aggregate', unit: 'kg', active: true, createdAt: now },
   { id: 'mat-003', name: 'Cement', unit: 'kg', active: true, createdAt: now },
   { id: 'mat-004', name: 'Water', unit: 'L', active: true, createdAt: now },
-  { id: 'mat-005', name: 'Admixture', unit: 'L', active: true, createdAt: now }
+  { id: 'mat-005', name: 'Admixture', unit: 'L', active: false, createdAt: now }
 ];
 
 export const SEED_LINES: Line[] = [
@@ -47,44 +196,11 @@ export const SEED_MACHINES: Machine[] = [
   { id: 'mac-004', name: 'Press Delta', lineId: 'lin-003', active: true, createdAt: now }
 ];
 
-export const SEED_RECIPES: Recipe[] = [
-  { 
-    id: 'rec-001', 
-    productId: 'prd-001', 
-    items: [
-      { materialId: 'mat-001', quantity: 1200 },
-      { materialId: 'mat-002', quantity: 800 },
-      { materialId: 'mat-003', quantity: 300 },
-      { materialId: 'mat-004', quantity: 150 },
-      { materialId: 'mat-005', quantity: 5 }
-    ],
-    createdAt: now 
-  },
-  { 
-    id: 'rec-002', 
-    productId: 'prd-002', 
-    items: [
-      { materialId: 'mat-001', quantity: 1000 },
-      { materialId: 'mat-002', quantity: 700 },
-      { materialId: 'mat-003', quantity: 250 },
-      { materialId: 'mat-004', quantity: 120 },
-      { materialId: 'mat-005', quantity: 4 }
-    ],
-    createdAt: now 
-  },
-  { 
-    id: 'rec-003', 
-    productId: 'prd-003', 
-    items: [
-      { materialId: 'mat-001', quantity: 1400 },
-      { materialId: 'mat-002', quantity: 1000 },
-      { materialId: 'mat-003', quantity: 400 },
-      { materialId: 'mat-004', quantity: 180 },
-      { materialId: 'mat-005', quantity: 8 }
-    ],
-    createdAt: now 
-  }
-];
+/**
+ * No verified recipes exist yet — recipes must never be invented.
+ * Fresh installs start with an empty Recipes list.
+ */
+export const SEED_RECIPES: Recipe[] = [];
 
 export const SEED_UNIT_COSTS: UnitCost[] = [
   { id: 'cst-001', materialId: 'mat-001', unitCost: 15, unit: 'ton', createdAt: now },
@@ -94,11 +210,8 @@ export const SEED_UNIT_COSTS: UnitCost[] = [
   { id: 'cst-005', materialId: 'mat-005', unitCost: 5, unit: 'L', createdAt: now }
 ];
 
-export const SEED_PRODUCT_MACHINES: ProductMachineConfig[] = [
-  { id: 'pmc-001', productId: 'prd-001', machineId: 'mac-001', piecesPerPress: 5, createdAt: now },
-  { id: 'pmc-002', productId: 'prd-001', machineId: 'mac-002', piecesPerPress: 5, createdAt: now },
-  { id: 'pmc-003', productId: 'prd-002', machineId: 'mac-001', piecesPerPress: 6, createdAt: now },
-  { id: 'pmc-004', productId: 'prd-002', machineId: 'mac-002', piecesPerPress: 6, createdAt: now },
-  { id: 'pmc-005', productId: 'prd-003', machineId: 'mac-003', piecesPerPress: 12, createdAt: now },
-  { id: 'pmc-006', productId: 'prd-003', machineId: 'mac-004', piecesPerPress: 12, createdAt: now }
-];
+/**
+ * No verified machine ↔ product mappings exist — they are never auto-created.
+ * Fresh installs start with an empty Production Config list.
+ */
+export const SEED_PRODUCT_MACHINES: ProductMachineConfig[] = [];

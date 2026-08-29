@@ -1,6 +1,6 @@
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, OnInit, inject, OnDestroy } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
-import { FormBuilder, FormGroup, ReactiveFormsModule, Validators, FormsModule } from '@angular/forms';
+import { FormBuilder, FormGroup, FormArray, Validators, ReactiveFormsModule, FormsModule } from '@angular/forms';
 import { MatTableModule, MatTableDataSource } from '@angular/material/table';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
@@ -8,7 +8,9 @@ import { MatDatepickerModule } from '@angular/material/datepicker';
 import { MatNativeDateModule } from '@angular/material/core';
 import { MatSelectModule } from '@angular/material/select';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
-import { MatSort, MatSortModule, Sort } from '@angular/material/sort';
+import { MatSortModule, Sort } from '@angular/material/sort';
+import { Subject } from 'rxjs';
+import { takeUntil } from 'rxjs/operators';
 
 import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
 import { EmptyStateComponent } from '../../shared/components/empty-state/empty-state.component';
@@ -19,16 +21,21 @@ import { QualityDetailsDialogComponent } from './quality-details-dialog.componen
 import { QualityService } from '../../core/services/quality.service';
 import { ProductService } from '../../core/services/product.service';
 import { LineService } from '../../core/services/line.service';
-import { QualityTest } from '../../core/models/quality-test.model';
+import { QualityTest, QualitySample } from '../../core/models/quality-test.model';
 import { Product } from '../../core/models/product.model';
 import { Line } from '../../core/models/line.model';
+import { MasterDataUtil } from '../../core/utils/master-data.util';
+import { QualityCalculationUtil } from '../../core/utils/quality-calculation.util';
+import { SubmissionGuard } from '../../core/utils/production.util';
 import { forkJoin } from 'rxjs';
+
+type EventResult = 'PASS' | 'FAIL' | 'CONFIGURATION_REQUIRED' | 'PENDING';
 
 @Component({
   selector: 'app-quality',
   standalone: true,
   imports: [
-    CommonModule, 
+    CommonModule,
     ReactiveFormsModule,
     FormsModule,
     MatTableModule,
@@ -39,7 +46,7 @@ import { forkJoin } from 'rxjs';
     MatSelectModule,
     MatDialogModule,
     MatSortModule,
-    PageHeaderComponent, 
+    PageHeaderComponent,
     EmptyStateComponent,
     StatusBadgeComponent
   ],
@@ -47,7 +54,7 @@ import { forkJoin } from 'rxjs';
     <div class="quality-container">
       <app-page-header
         title="Quality"
-        subtitle="Quality testing and inspection"
+        subtitle="Three-sample quality testing per Line / Product"
         icon="verified"
       ></app-page-header>
 
@@ -55,9 +62,9 @@ import { forkJoin } from 'rxjs';
         <!-- Entry Form Section -->
         <div class="card entry-card">
           <div class="card-header">
-            <h3>Quality Test</h3>
+            <h3>Quality Test Event</h3>
           </div>
-          
+
           <form [formGroup]="qualityForm" class="card-body tpms-form">
             <div class="form-row header-row">
               <div class="form-group">
@@ -89,12 +96,6 @@ import { forkJoin } from 'rxjs';
               </div>
 
               <div class="form-group">
-                <label>Sample *</label>
-                <input type="text" formControlName="sample" class="form-control" [class.is-invalid]="isInvalid('sample')" placeholder="Sample identifier">
-                <div class="invalid-feedback" *ngIf="isInvalid('sample')">Sample is required.</div>
-              </div>
-
-              <div class="form-group">
                 <label>Test Date *</label>
                 <div class="date-input-wrapper">
                   <input matInput [matDatepicker]="testDatePicker" formControlName="testDate" class="form-control" [class.is-invalid]="isInvalid('testDate')">
@@ -105,40 +106,149 @@ import { forkJoin } from 'rxjs';
               </div>
 
               <div class="form-group">
-                <label>Strength (MPa) *</label>
-                <input type="number" formControlName="strength" class="form-control" (input)="onStrengthChange()" [class.is-invalid]="isInvalid('strength')" min="0" step="0.1">
-                <div class="invalid-feedback" *ngIf="isInvalid('strength')">Strength is required and must be >= 0.</div>
+                <label>Production Reference</label>
+                <input type="text" formControlName="productionRecordId" class="form-control" placeholder="Optional production record ref">
               </div>
 
               <div class="form-group">
-                <label>Standard Strength (MPa)</label>
-                <input type="number" formControlName="standardStrength" class="form-control readonly-input" readonly tabindex="-1">
-              </div>
-
-              <div class="form-group">
-                <label>Result</label>
-                <div class="result-display">
-                  <app-status-badge 
-                    *ngIf="currentResult"
-                    [label]="currentResult" 
-                    [variant]="currentResult === 'PASS' ? 'success' : 'error'"
-                    [icon]="currentResult === 'PASS' ? 'check_circle' : 'cancel'"
-                    size="lg">
-                  </app-status-badge>
-                  <span *ngIf="!currentResult" class="no-result">-</span>
+                <label>Production Date</label>
+                <div class="date-input-wrapper">
+                  <input matInput [matDatepicker]="prodDatePicker" formControlName="productionDate" class="form-control">
+                  <mat-datepicker-toggle matIconSuffix [for]="prodDatePicker"></mat-datepicker-toggle>
+                  <mat-datepicker #prodDatePicker></mat-datepicker>
                 </div>
+              </div>
+
+              <div class="form-group">
+                <label>Notes</label>
+                <input type="text" formControlName="notes" class="form-control" placeholder="Optional notes">
               </div>
             </div>
 
-            <!-- Warning for missing standard strength -->
-            <div class="warning-alert mt-4" *ngIf="noStandardStrengthWarning">
+            <!-- Product master summary (read-only, always visible above samples) -->
+            <div class="master-summary">
+              <div class="summary-item">
+                <span class="summary-label">Product</span>
+                <span class="summary-value font-medium text-primary">{{ selectedProduct?.name || '—' }}</span>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Line</span>
+                <span class="summary-value font-medium">{{ selectedLineName || '—' }}</span>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Product Area (m²)</span>
+                <span class="summary-value font-medium">{{ previewProductArea != null ? previewProductArea : '—' }}</span>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Compression Standard</span>
+                <span class="summary-value font-medium">{{ previewCompressionStandard != null ? previewCompressionStandard : '—' }}</span>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Standard Height</span>
+                <span class="summary-value font-medium">{{ previewStandardHeight != null ? previewStandardHeight : '—' }}</span>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Standard Weight (kg)</span>
+                <span class="summary-value font-medium">{{ previewStandardWeight != null ? previewStandardWeight : '—' }}</span>
+              </div>
+            </div>
+
+            <!-- Three-sample measurement table -->
+            <div class="form-group">
+              <label>Exactly 3 samples — each tested independently</label>
+              <div class="table-responsive samples-table-wrap">
+                <table class="tpms-table samples-table">
+                  <thead>
+                    <tr>
+                      <th>Sample</th>
+                      <th>Actual Height</th>
+                      <th>Std Height</th>
+                      <th>Ht Diff</th>
+                      <th>Actual Wt (kg)</th>
+                      <th>Std Wt (kg)</th>
+                      <th>Wt Diff (kg)</th>
+                      <th>Load (kN)</th>
+                      <th>Area</th>
+                      <th>Compression</th>
+                      <th>Comp Std</th>
+                      <th>Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr *ngFor="let g of sampleGroups(); let i = index">
+                      <td class="sample-label">Sample {{ i + 1 }}</td>
+                      <td>
+                        <input type="number" min="0.01" step="0.1" formControlName="actualHeight"
+                          class="form-control sample-input"
+                          [class.is-invalid]="sampleInvalid(i, 'actualHeight')">
+                        <div class="invalid-feedback" *ngIf="sampleInvalid(i, 'actualHeight')">H &gt; 0</div>
+                      </td>
+                      <td class="readonly-cell">{{ previewStandardHeight != null ? previewStandardHeight : '—' }}</td>
+                      <td class="readonly-cell">{{ computedSamples[i].heightDifference ?? '—' }}</td>
+                      <td>
+                        <input type="number" min="0.01" step="0.1" formControlName="actualWeight"
+                          class="form-control sample-input"
+                          placeholder="kg"
+                          [class.is-invalid]="sampleInvalid(i, 'actualWeight')">
+                        <div class="invalid-feedback" *ngIf="sampleInvalid(i, 'actualWeight')">W &gt; 0</div>
+                      </td>
+                      <td class="readonly-cell">{{ previewStandardWeight != null ? previewStandardWeight : '—' }}</td>
+                      <td class="readonly-cell">{{ computedSamples[i].weightDifference ?? '—' }}</td>
+                      <td>
+                        <input type="number" min="0.01" step="0.1" formControlName="load"
+                          class="form-control sample-input"
+                          [class.is-invalid]="sampleInvalid(i, 'load')">
+                        <div class="invalid-feedback" *ngIf="sampleInvalid(i, 'load')">L &gt; 0</div>
+                      </td>
+                      <td class="readonly-cell">{{ previewProductArea != null ? previewProductArea : '—' }}</td>
+                      <td class="readonly-cell compression-cell">{{ computedSamples[i].compression != null ? (computedSamples[i].compression | number:'1.2-2') : '—' }}</td>
+                      <td class="readonly-cell">{{ previewCompressionStandard != null ? previewCompressionStandard : '—' }}</td>
+                      <td>
+                        <app-status-badge
+                          *ngIf="computedSamples[i].compressionResult"
+                          [label]="computedSamples[i].compressionResult"
+                          [variant]="computedSamples[i].compressionResult === 'PASS' ? 'success' : computedSamples[i].compressionResult === 'FAIL' ? 'error' : 'warning'"
+                          [icon]="computedSamples[i].compressionResult === 'PASS' ? 'check_circle' : computedSamples[i].compressionResult === 'FAIL' ? 'cancel' : 'help'"
+                          size="sm">
+                        </app-status-badge>
+                        <span *ngIf="!computedSamples[i].compressionResult" class="no-result">Enter load</span>
+                      </td>
+                    </tr>
+                    <!-- Averages -->
+                    <tr class="averages-row">
+                      <td class="sample-label">AVERAGE FOR THIS LINE / TEST EVENT</td>
+                      <td class="avg-cell">{{ avgActualHeight ?? '—' }}</td>
+                      <td></td>
+                      <td class="avg-cell">{{ avgHeightDiff ?? '—' }}</td>
+                      <td class="avg-cell">{{ avgActualWeight ?? '—' }}</td>
+                      <td></td>
+                      <td class="avg-cell">{{ avgWeightDiff ?? '—' }}</td>
+                      <td class="avg-cell">{{ avgLoad ?? '—' }}</td>
+                      <td></td>
+                      <td class="avg-cell">
+                        <span *ngIf="avgCompression != null">{{ avgCompression | number:'1.2-2' }}</span>
+                        <span *ngIf="avgCompression == null" class="no-result">CONFIGURATION REQUIRED</span>
+                      </td>
+                      <td></td>
+                      <td class="avg-cell-note">PASS/FAIL not averaged</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Configuration warnings (never invent Area / Standard / results) -->
+            <div class="warning-alert mt-4" *ngIf="configMessages.length > 0">
               <mat-icon>warning</mat-icon>
-              <span>No standard strength is configured for this product. Please configure the product's Standard Strength in Settings before recording a quality test.</span>
+              <div>
+                <span *ngFor="let msg of configMessages" class="config-msg">{{ msg }}</span>
+                <span>Configure the product in Settings before recording a complete quality test.</span>
+              </div>
             </div>
 
             <div class="form-actions">
               <button type="button" class="btn-secondary" (click)="confirmClear()">Clear</button>
-              <button type="button" class="btn-primary" (click)="saveQualityTest()" [disabled]="qualityForm.invalid || saving || noStandardStrengthWarning">
+              <button type="button" class="btn-primary" (click)="saveQualityTest()" [disabled]="qualityForm.invalid || saving || !configComplete">
                 {{ saving ? 'Saving...' : 'Save Test' }}
               </button>
             </div>
@@ -156,7 +266,7 @@ import { forkJoin } from 'rxjs';
               </div>
             </div>
           </div>
-          
+
           <!-- Filters -->
           <div class="filters-section" *ngIf="activeFilters.length > 0">
             <div class="filter-group">
@@ -188,19 +298,20 @@ import { forkJoin } from 'rxjs';
                 <option value="">All Results</option>
                 <option value="PASS">PASS</option>
                 <option value="FAIL">FAIL</option>
+                <option value="CONFIGURATION_REQUIRED">CONFIGURATION REQUIRED</option>
               </select>
             </div>
             <button type="button" class="btn-text" (click)="clearFilters()">Clear Filters</button>
           </div>
-          
+
           <div class="card-body p-0">
             <div *ngIf="loadingHistory" class="loading-state">Loading history...</div>
-            
+
             <app-empty-state
               *ngIf="!loadingHistory && !filteredHistory.length"
               icon="verified"
               title="No quality tests yet."
-              description="Start by recording your first quality test."
+              description="Start by recording your first three-sample quality test."
               variant="neutral"
             ></app-empty-state>
 
@@ -224,32 +335,31 @@ import { forkJoin } from 'rxjs';
                   </td>
                 </ng-container>
 
-                <ng-container matColumnDef="sample">
-                  <th mat-header-cell *matHeaderCellDef mat-sort-header> Sample </th>
-                  <td mat-cell *matCellDef="let element"> {{element.sample}} </td>
-                </ng-container>
-
                 <ng-container matColumnDef="testDate">
                   <th mat-header-cell *matHeaderCellDef mat-sort-header> Test Date </th>
                   <td mat-cell *matCellDef="let element"> {{element.testDate | date:'shortDate'}} </td>
                 </ng-container>
 
-                <ng-container matColumnDef="strength">
-                  <th mat-header-cell *matHeaderCellDef mat-sort-header> Strength (MPa) </th>
-                  <td mat-cell *matCellDef="let element"> {{element.strength}} </td>
+                <ng-container matColumnDef="samples">
+                  <th mat-header-cell *matHeaderCellDef> Samples </th>
+                  <td mat-cell *matCellDef="let element"> {{ element.samples?.length ?? 1 }} </td>
                 </ng-container>
 
-                <ng-container matColumnDef="standardStrength">
-                  <th mat-header-cell *matHeaderCellDef mat-sort-header> Standard (MPa) </th>
-                  <td mat-cell *matCellDef="let element"> {{element.standardStrength}} </td>
+                <ng-container matColumnDef="avgCompression">
+                  <th mat-header-cell *matHeaderCellDef mat-sort-header> Avg Compression </th>
+                  <td mat-cell *matCellDef="let element">
+                    <span *ngIf="avgCompressionOf(element) != null">{{ avgCompressionOf(element) | number:'1.2-2' }}</span>
+                    <span *ngIf="avgCompressionOf(element) == null" class="no-result">CONFIGURATION REQUIRED</span>
+                  </td>
                 </ng-container>
 
                 <ng-container matColumnDef="result">
                   <th mat-header-cell *matHeaderCellDef mat-sort-header> Result </th>
-                  <td mat-cell *matCellDef="let element"> 
-                    <app-status-badge 
-                      [label]="element.result" 
-                      [variant]="element.result === 'PASS' ? 'success' : 'error'"
+                  <td mat-cell *matCellDef="let element">
+                    <app-status-badge
+                      [label]="eventResult(element)"
+                      [variant]="eventResult(element) === 'PASS' ? 'success' : eventResult(element) === 'FAIL' ? 'error' : 'warning'"
+                      [icon]="eventResult(element) === 'PASS' ? 'check_circle' : eventResult(element) === 'FAIL' ? 'cancel' : 'help'"
                       size="sm">
                     </app-status-badge>
                   </td>
@@ -292,11 +402,10 @@ import { forkJoin } from 'rxjs';
       flex-direction: column;
       gap: var(--space-6);
       padding: var(--space-6);
-      max-width: 1200px;
+      max-width: 1400px;
       margin: 0 auto;
     }
 
-    /* ── Card Base ─────────────────────────────────── */
     .card {
       background: var(--surface);
       border-radius: var(--radius-xl);
@@ -304,7 +413,6 @@ import { forkJoin } from 'rxjs';
       box-shadow: var(--shadow-sm);
       overflow: hidden;
       transition: box-shadow var(--transition-base);
-
       &:hover { box-shadow: var(--shadow-md); }
     }
 
@@ -315,7 +423,6 @@ import { forkJoin } from 'rxjs';
       display: flex;
       align-items: center;
       justify-content: space-between;
-
       h3 {
         margin: 0;
         font-size: var(--text-base);
@@ -329,27 +436,19 @@ import { forkJoin } from 'rxjs';
     .p-0 { padding: 0 !important; }
     .mt-4 { margin-top: var(--space-4) !important; }
 
-    /* ── Form ──────────────────────────────────────── */
     .tpms-form {
       display: flex;
       flex-direction: column;
       gap: var(--space-5);
     }
 
-    .form-row {
-      display: grid;
-      gap: var(--space-4);
-    }
-
-    .header-row {
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    }
+    .form-row { display: grid; gap: var(--space-4); }
+    .header-row { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 
     .form-group {
       display: flex;
       flex-direction: column;
       gap: 6px;
-
       label {
         font-size: var(--text-xs);
         font-weight: var(--weight-medium);
@@ -360,46 +459,39 @@ import { forkJoin } from 'rxjs';
     }
 
     .form-control {
-      padding: 9px var(--space-3);
+      padding: 8px var(--space-3);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       background: var(--surface);
       color: var(--text-primary);
       font-size: var(--text-sm);
       font-family: var(--font-sans);
-      height: 40px;
+      height: 38px;
       width: 100%;
       transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
       box-shadow: var(--shadow-xs);
-
       &:focus {
         outline: none;
         border-color: var(--primary);
         box-shadow: var(--shadow-glow);
       }
-
-      &.is-invalid {
-        border-color: var(--error);
-        &:focus { box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15); }
-      }
-
+      &.is-invalid { border-color: var(--error); }
       option { background: var(--surface); color: var(--text-primary); }
+    }
+
+    .sample-input {
+      min-width: 86px;
+      height: 32px;
+      padding: 4px var(--space-2);
+      font-size: var(--text-sm);
     }
 
     .date-input-wrapper {
       position: relative;
       display: flex;
       align-items: center;
-
       input { flex: 1; padding-right: 40px; }
       mat-datepicker-toggle { position: absolute; right: 0; color: var(--text-tertiary); }
-    }
-
-    .readonly-input {
-      background-color: var(--surface-alt);
-      color: var(--text-secondary);
-      cursor: not-allowed;
-      border-color: transparent;
     }
 
     .invalid-feedback {
@@ -410,7 +502,7 @@ import { forkJoin } from 'rxjs';
 
     .warning-alert {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: var(--space-3);
       padding: var(--space-3) var(--space-4);
       background: var(--warning-light);
@@ -418,21 +510,91 @@ import { forkJoin } from 'rxjs';
       border-radius: var(--radius-md);
       border: 1px solid rgba(245, 158, 11, 0.3);
       font-size: var(--text-sm);
-
-      mat-icon { font-size: 18px; width: 18px; height: 18px; flex-shrink: 0; }
+      mat-icon { font-size: 18px; width: 18px; height: 18px; flex-shrink: 0; margin-top: 2px; }
     }
 
-    .result-display {
-      padding: var(--space-1) 0;
-      min-height: 40px;
-      display: flex;
-      align-items: center;
+    .config-msg { display: block; font-weight: var(--weight-medium); margin-bottom: 2px; }
+
+    .master-summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
     }
 
-    .no-result {
+    .summary-item { display: flex; flex-direction: column; gap: 2px; }
+    .summary-label {
+      font-size: var(--text-xs);
       color: var(--text-tertiary);
-      font-size: var(--text-sm);
+      font-weight: var(--weight-medium);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
     }
+    .summary-value { font-size: var(--text-sm); color: var(--text-primary); }
+
+    .samples-table-wrap { overflow-x: auto; }
+
+    .samples-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+
+      th {
+        padding: 8px var(--space-2);
+        text-align: left;
+        background: var(--surface-alt);
+        color: var(--text-tertiary);
+        font-size: var(--text-xs);
+        font-weight: var(--weight-medium);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        border-bottom: 1px solid var(--border);
+        white-space: nowrap;
+      }
+
+      td {
+        padding: 8px var(--space-2);
+        border-bottom: 1px solid var(--border-subtle);
+        vertical-align: top;
+        color: var(--text-primary);
+      }
+
+      .sample-label {
+        font-weight: var(--weight-medium);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .readonly-cell {
+        background: var(--surface-alt);
+        color: var(--text-secondary);
+        font-size: var(--text-sm);
+      }
+
+      .compression-cell { font-weight: var(--weight-medium); color: var(--text-primary); }
+
+      .averages-row {
+        td {
+          border-top: 2px solid var(--border);
+          background: var(--surface-alt);
+        }
+        .avg-cell {
+          font-weight: var(--weight-medium);
+          color: var(--primary-dark, var(--text-primary));
+        }
+        .avg-cell-note {
+          font-size: var(--text-xs);
+          color: var(--text-tertiary);
+          font-style: italic;
+          white-space: nowrap;
+        }
+      }
+    }
+
+    .no-result { color: var(--text-tertiary); font-size: var(--text-sm); }
 
     .form-actions {
       display: flex;
@@ -442,14 +604,7 @@ import { forkJoin } from 'rxjs';
       border-top: 1px solid var(--border-subtle);
     }
 
-    /* ── History Section ───────────────────────────── */
-    .history-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: var(--space-3);
-    }
+    .history-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 
     .search-bar {
       position: relative;
@@ -463,12 +618,7 @@ import { forkJoin } from 'rxjs';
       background: var(--surface);
       transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
       box-shadow: var(--shadow-xs);
-
-      &:focus-within {
-        border-color: var(--primary);
-        box-shadow: var(--shadow-glow);
-      }
-
+      &:focus-within { border-color: var(--primary); box-shadow: var(--shadow-glow); }
       input {
         border: none;
         background: transparent;
@@ -478,7 +628,6 @@ import { forkJoin } from 'rxjs';
         font-size: var(--text-sm);
         color: var(--text-primary);
         font-family: var(--font-sans);
-
         &::placeholder { color: var(--text-tertiary); }
       }
     }
@@ -499,7 +648,6 @@ import { forkJoin } from 'rxjs';
       display: flex;
       align-items: center;
       gap: var(--space-2);
-
       label {
         font-size: var(--text-xs);
         font-weight: var(--weight-medium);
@@ -519,7 +667,6 @@ import { forkJoin } from 'rxjs';
       font-family: var(--font-sans);
       height: 30px;
       transition: border-color var(--transition-fast);
-
       &:focus { outline: none; border-color: var(--primary); }
     }
 
@@ -533,7 +680,6 @@ import { forkJoin } from 'rxjs';
       padding: 4px var(--space-2);
       border-radius: var(--radius-sm);
       transition: all var(--transition-fast);
-
       &:hover { background: var(--primary-50); }
     }
 
@@ -547,7 +693,6 @@ import { forkJoin } from 'rxjs';
       width: 32px; height: 32px;
       transition: all var(--transition-fast);
       border-radius: var(--radius-md);
-
       &:hover { color: var(--primary); background: var(--primary-50); }
     }
 
@@ -561,23 +706,13 @@ import { forkJoin } from 'rxjs';
     }
 
     .font-medium { font-weight: var(--weight-medium); }
-    .text-primary-color { color: var(--text-primary); }
+    .text-primary { color: var(--text-primary); }
     .text-tertiary { color: var(--text-tertiary); font-size: var(--text-sm); font-style: italic; }
+    .line-badge { font-size: var(--text-sm); color: var(--text-primary); }
 
-    .line-badge {
-      font-size: var(--text-sm);
-      color: var(--text-primary);
-    }
-
-    /* ── Mat Table Overrides ───────────────────────── */
     ::ng-deep .tpms-table {
       background: transparent;
-
-      .mat-mdc-header-row {
-        background: var(--surface-alt);
-        border-bottom: 1px solid var(--border);
-      }
-
+      .mat-mdc-header-row { background: var(--surface-alt); border-bottom: 1px solid var(--border); }
       .mat-mdc-header-cell {
         color: var(--text-tertiary);
         font-size: var(--text-xs);
@@ -587,24 +722,10 @@ import { forkJoin } from 'rxjs';
         border-bottom-color: var(--border);
         background: var(--surface-alt);
       }
-
-      .mat-mdc-row {
-        background: var(--surface);
-        border-bottom: 1px solid var(--border-subtle);
-        transition: background var(--transition-fast);
-
-        &:hover { background: var(--surface-alt); }
-        &:last-child { border-bottom: none; }
-      }
-
-      .mat-mdc-cell {
-        color: var(--text-primary);
-        font-size: var(--text-sm);
-        border-bottom-color: var(--border-subtle);
-      }
+      .mat-mdc-row { background: var(--surface); border-bottom: 1px solid var(--border-subtle); transition: background var(--transition-fast); &:hover { background: var(--surface-alt); } &:last-child { border-bottom: none; } }
+      .mat-mdc-cell { color: var(--text-primary); font-size: var(--text-sm); border-bottom-color: var(--border-subtle); }
     }
 
-    /* ── Dark Mode ──────────────────────────────────── */
     :host-context([data-theme="dark"]) {
       .warning-alert { border-color: rgba(245, 158, 11, 0.2); }
     }
@@ -615,32 +736,52 @@ import { forkJoin } from 'rxjs';
     }
   `]
 })
-export class QualityComponent implements OnInit {
+export class QualityComponent implements OnInit, OnDestroy {
   private fb = inject(FormBuilder);
   private dialog = inject(MatDialog);
   private qualityService = inject(QualityService);
   private productService = inject(ProductService);
   private lineService = inject(LineService);
+  private destroy$ = new Subject<void>();
+  private submissionGuard = new SubmissionGuard();
 
   qualityForm!: FormGroup;
   saving = false;
   editingId: string | null = null;
+  pendingSubmissionId: string | null = null;
 
-  noStandardStrengthWarning = false;
-  currentResult: 'PASS' | 'FAIL' | null = null;
-
-  // Master Data
+  // Master data
   activeProducts: Product[] = [];
   activeLines: Line[] = [];
   linesMap = new Map<string, Line>();
 
-  // History Data
+  // Product master preview (read-only, from Product Master)
+  selectedProduct: Product | undefined;
+  selectedLineName = '';
+  previewProductArea: number | undefined;
+  previewCompressionStandard: number | undefined;
+  previewStandardHeight: number | undefined;
+  previewStandardWeight: number | undefined;
+
+  // Computed per-sample measurements + averages
+  computedSamples: QualitySample[] = [];
+  avgActualHeight: number | undefined;
+  avgActualWeight: number | undefined;
+  avgLoad: number | undefined;
+  avgCompression: number | undefined;
+  avgHeightDiff: number | undefined;
+  avgWeightDiff: number | undefined;
+
+  configMessages: string[] = [];
+  configComplete = false;
+
+  // History
   history: QualityTest[] = [];
   filteredHistory: QualityTest[] = [];
   dataSource = new MatTableDataSource<QualityTest>();
   loadingHistory = true;
   searchTerm = '';
-  historyColumns: string[] = ['date', 'product', 'line', 'sample', 'testDate', 'strength', 'standardStrength', 'result', 'actions'];
+  historyColumns: string[] = ['date', 'product', 'line', 'testDate', 'samples', 'avgCompression', 'result', 'actions'];
 
   // Filters
   dateFilter = '';
@@ -660,6 +801,14 @@ export class QualityComponent implements OnInit {
   ngOnInit(): void {
     this.initForm();
     this.loadMasterData();
+    this.qualityForm.valueChanges
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => this.recomputeSamples());
+  }
+
+  ngOnDestroy(): void {
+    this.destroy$.next();
+    this.destroy$.complete();
   }
 
   private initForm(): void {
@@ -667,11 +816,24 @@ export class QualityComponent implements OnInit {
       date: [new Date(), Validators.required],
       productId: ['', Validators.required],
       lineId: ['', Validators.required],
-      sample: ['', [Validators.required, Validators.maxLength(100)]],
       testDate: [new Date(), Validators.required],
-      strength: [null, [Validators.required, Validators.min(0)]],
-      standardStrength: [{value: null, disabled: true}]
+      productionRecordId: [''],
+      productionDate: [null],
+      notes: [''],
+      samples: this.fb.array([this.createSampleGroup(), this.createSampleGroup(), this.createSampleGroup()])
     });
+  }
+
+  private createSampleGroup(): FormGroup {
+    return this.fb.group({
+      actualHeight: [null, [Validators.required, Validators.min(0.01)]],
+      actualWeight: [null, [Validators.required, Validators.min(0.01)]],
+      load: [null, [Validators.required, Validators.min(0.01)]]
+    });
+  }
+
+  sampleGroups(): FormGroup[] {
+    return (this.qualityForm.get('samples') as FormArray).controls as FormGroup[];
   }
 
   isInvalid(controlName: string): boolean {
@@ -679,109 +841,208 @@ export class QualityComponent implements OnInit {
     return !!(control && control.invalid && (control.dirty || control.touched));
   }
 
+  sampleInvalid(index: number, controlName: string): boolean {
+    const group = this.sampleGroups()[index];
+    if (!group) return false;
+    const control = group.get(controlName);
+    return !!(control && control.invalid && (control.dirty || control.touched));
+  }
+
   onProductChange(): void {
     const productId = this.qualityForm.get('productId')?.value;
-    this.qualityForm.get('standardStrength')?.setValue(null);
-    this.noStandardStrengthWarning = false;
-    this.currentResult = null;
+    this.selectedProduct = this.activeProducts.find(p => p.id === productId);
+    this.refreshConfig();
+  }
 
-    if (productId) {
-      const product = this.activeProducts.find(p => p.id === productId);
-      if (product) {
-        if (product.standardStrength && product.standardStrength > 0) {
-          this.qualityForm.get('standardStrength')?.setValue(product.standardStrength);
-          this.recalculateResult();
-        } else {
-          this.noStandardStrengthWarning = true;
-        }
+  private refreshConfig(): void {
+    const product = this.selectedProduct;
+    this.previewProductArea = MasterDataUtil.productAreaOf(product);
+    this.previewCompressionStandard = MasterDataUtil.compressionStandardOf(product);
+    this.previewStandardHeight = MasterDataUtil.standardHeightOf(product);
+    this.previewStandardWeight = MasterDataUtil.standardWeightOf(product);
+
+    const lineId = this.qualityForm.get('lineId')?.value;
+    const line = this.linesMap.get(lineId);
+    this.selectedLineName = line?.name ?? '';
+
+    const messages: string[] = [];
+    if (!product) {
+      messages.push('Select a Product.');
+    } else {
+      if (!MasterDataUtil.isConfiguredPositive(this.previewProductArea)) {
+        messages.push('Product Area is not configured for this product.');
+      }
+      if (!MasterDataUtil.isConfiguredPositive(this.previewCompressionStandard)) {
+        messages.push('Compression Standard is not configured for this product.');
+      }
+      if (!MasterDataUtil.isConfiguredPositive(this.previewStandardHeight)) {
+        messages.push('Standard Height is not configured — Height Difference will not be calculated.');
+      }
+      if (!MasterDataUtil.isConfiguredPositive(this.previewStandardWeight)) {
+        messages.push('Standard Weight is not configured — Weight Difference will not be calculated.');
       }
     }
+    this.configMessages = messages;
+    this.configComplete = !!product &&
+      MasterDataUtil.isConfiguredPositive(this.previewProductArea) &&
+      MasterDataUtil.isConfiguredPositive(this.previewCompressionStandard);
+    this.recomputeSamples();
   }
 
-  onStrengthChange(): void {
-    this.recalculateResult();
-  }
+  private recomputeSamples(): void {
+    const product = this.selectedProduct;
+    const area = this.previewProductArea;
+    const std = this.previewCompressionStandard;
+    const stdHeight = this.previewStandardHeight;
+    const stdWeight = this.previewStandardWeight;
 
-  private recalculateResult(): void {
-    const strength = this.qualityForm.get('strength')?.value;
-    const standardStrength = this.qualityForm.get('standardStrength')?.value;
+    this.computedSamples = this.sampleGroups().map((group, i) => {
+      const raw = group.getRawValue();
+      const load = typeof raw.load === 'number' ? raw.load : NaN;
+      const evaluation = QualityCalculationUtil.evaluateSample(load, area, std);
+      return {
+        sampleNumber: i + 1,
+        actualHeight: typeof raw.actualHeight === 'number' ? raw.actualHeight : NaN,
+        actualWeight: typeof raw.actualWeight === 'number' ? raw.actualWeight : NaN,
+        load,
+        compression: evaluation.compression != null ? QualityCalculationUtil.roundToDecimals(evaluation.compression) : NaN,
+        compressionResult: evaluation.compressionResult,
+        heightDifference: QualityCalculationUtil.heightDifference(
+          typeof raw.actualHeight === 'number' ? raw.actualHeight : NaN, stdHeight),
+        weightDifference: QualityCalculationUtil.weightDifference(
+          typeof raw.actualWeight === 'number' ? raw.actualWeight : NaN, stdWeight)
+      };
+    }) as QualitySample[];
 
-    if (strength !== null && strength !== undefined && standardStrength !== null && standardStrength !== undefined) {
-      this.currentResult = this.qualityService.calculateResult(strength, standardStrength);
-    } else {
-      this.currentResult = null;
-    }
+    this.avgActualHeight = QualityCalculationUtil.average(this.computedSamples.map(s => s.actualHeight));
+    this.avgActualWeight = QualityCalculationUtil.average(this.computedSamples.map(s => s.actualWeight));
+    this.avgLoad = QualityCalculationUtil.average(this.computedSamples.map(s => s.load));
+    this.avgCompression = QualityCalculationUtil.averageCompression(
+      this.computedSamples.map(s => Number.isFinite(s.compression) ? s.compression : undefined));
+    const stdHeightValid = MasterDataUtil.isConfiguredPositive(this.previewStandardHeight);
+    const stdWeightValid = MasterDataUtil.isConfiguredPositive(this.previewStandardWeight);
+    this.avgHeightDiff = stdHeightValid && this.avgActualHeight != null
+      ? QualityCalculationUtil.roundToDecimals(this.avgActualHeight - (this.previewStandardHeight as number)) : undefined;
+    this.avgWeightDiff = stdWeightValid && this.avgActualWeight != null
+      ? QualityCalculationUtil.roundToDecimals(this.avgActualWeight - (this.previewStandardWeight as number)) : undefined;
   }
 
   saveQualityTest(): void {
-    if (this.qualityForm.invalid || this.noStandardStrengthWarning) {
+    if (this.qualityForm.invalid || !this.configComplete) {
       this.qualityForm.markAllAsTouched();
+      return;
+    }
+    if (!this.submissionGuard.acquire()) {
       return;
     }
 
     this.saving = true;
     const formValue = this.qualityForm.getRawValue();
-    const productId = formValue.productId;
-    const product = this.activeProducts.find(p => p.id === productId);
+    const product = this.selectedProduct;
+    const line = this.linesMap.get(formValue.lineId);
 
-    if (!product) {
+    const samples: QualitySample[] = this.computedSamples.map(s => ({ ...s }));
+    if (samples.length !== 3 || samples.some(s => !Number.isFinite(s.compression) || s.compressionResult !== 'PASS' && s.compressionResult !== 'FAIL')) {
       this.saving = false;
+      this.submissionGuard.release();
       return;
     }
 
-    const lineId = formValue.lineId;
-    const line = this.linesMap.get(lineId);
+    if (!this.editingId && !this.pendingSubmissionId) {
+      this.pendingSubmissionId = `qt_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    }
+    const submissionId = this.pendingSubmissionId ?? this.editingId!;
 
-    const result = this.qualityService.calculateResult(formValue.strength, formValue.standardStrength);
-
-    const qualityTest: QualityTest = {
-      id: this.editingId || this.generateId(),
+    const test: QualityTest = {
+      id: this.editingId || `quality_test_sub_${submissionId}`,
+      submissionId: this.editingId ? undefined : submissionId,
       date: this.formatDate(formValue.date),
-      productId: productId,
-      productName: product.name,
-      lineId: lineId,
+      productId: formValue.productId,
+      productName: product!.name,
+      lineId: formValue.lineId,
       lineName: line?.name ?? '',
-      sample: formValue.sample.trim(),
       testDate: this.formatDate(formValue.testDate),
-      strength: formValue.strength,
-      standardStrength: formValue.standardStrength,
-      result: result,
+      productAreaSnapshot: this.previewProductArea,
+      compressionStandardSnapshot: this.previewCompressionStandard,
+      standardHeightSnapshot: this.previewStandardHeight,
+      standardWeightSnapshot: this.previewStandardWeight,
+      productionRecordId: (formValue.productionRecordId || '').trim() || undefined,
+      productionDate: formValue.productionDate ? this.formatDate(formValue.productionDate) : undefined,
+      notes: (formValue.notes || '').trim() || undefined,
+      samples,
+      decisionSource: 'AUTO_CALCULATED',
       createdAt: this.editingId ? this.history.find(h => h.id === this.editingId)?.createdAt || new Date().toISOString() : new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
 
-    const save$ = this.editingId 
-      ? this.qualityService.update(qualityTest)
-      : this.qualityService.create(qualityTest);
+    const save$ = this.editingId
+      ? this.qualityService.update(test)
+      : this.qualityService.createIdempotent(test);
 
     save$.subscribe({
       next: () => {
         this.saving = false;
+        this.submissionGuard.release();
         this.editingId = null;
+        this.pendingSubmissionId = null;
         this.clearForm();
         this.loadHistory();
       },
       error: (err) => {
         console.error('Error saving quality test:', err);
         this.saving = false;
+        this.submissionGuard.release();
       }
     });
   }
 
+  eventResult(test: QualityTest): EventResult {
+    if (!test.samples || test.samples.length === 0) {
+      return test.result ?? 'PENDING';
+    }
+    const allPass = test.samples.every(s => s.compressionResult === 'PASS');
+    const anyFail = test.samples.some(s => s.compressionResult === 'FAIL');
+    if (allPass) return 'PASS';
+    if (anyFail) return 'FAIL';
+    return 'CONFIGURATION_REQUIRED';
+  }
+
+  avgCompressionOf(test: QualityTest): number | undefined {
+    if (!test.samples?.length) {
+      return test.compression ?? test.strength;
+    }
+    return QualityCalculationUtil.averageCompression(
+      test.samples.map(s => Number.isFinite(s.compression) ? s.compression : undefined));
+  }
+
   editRecord(record: QualityTest): void {
     this.editingId = record.id;
+    const product = this.activeProducts.find(p => p.id === record.productId);
+    this.selectedProduct = product;
     this.qualityForm.patchValue({
       date: new Date(record.date),
       productId: record.productId,
       lineId: record.lineId ?? '',
-      sample: record.sample,
       testDate: new Date(record.testDate),
-      strength: record.strength,
-      standardStrength: record.standardStrength
+      productionRecordId: record.productionRecordId ?? '',
+      productionDate: record.productionDate ? new Date(record.productionDate) : null,
+      notes: record.notes ?? ''
     });
-    this.noStandardStrengthWarning = false;
-    this.recalculateResult();
-    // Scroll to form
+
+    const samples = record.samples?.length ? record.samples : [
+      { actualHeight: record.strength ?? null, actualWeight: null, load: record.load ?? null }
+    ];
+    (this.qualityForm.get('samples') as FormArray).controls.forEach((group, i) => {
+      const s = samples[i];
+      group.patchValue({
+        actualHeight: s?.actualHeight ?? null,
+        actualWeight: s?.actualWeight ?? null,
+        load: s?.load ?? null
+      });
+    });
+
+    this.refreshConfig();
+    this.qualityForm.markAsPristine();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -799,12 +1060,8 @@ export class QualityComponent implements OnInit {
     dialogRef.afterClosed().subscribe(confirmed => {
       if (confirmed) {
         this.qualityService.delete(record.id).subscribe({
-          next: () => {
-            this.loadHistory();
-          },
-          error: (err) => {
-            console.error('Error deleting quality test:', err);
-          }
+          next: () => this.loadHistory(),
+          error: (err) => console.error('Error deleting quality test:', err)
         });
       }
     });
@@ -812,7 +1069,8 @@ export class QualityComponent implements OnInit {
 
   viewDetails(record: QualityTest): void {
     this.dialog.open(QualityDetailsDialogComponent, {
-      data: { record }
+      data: { record },
+      width: '760px'
     });
   }
 
@@ -827,11 +1085,8 @@ export class QualityComponent implements OnInit {
           variant: 'warning'
         }
       });
-
       dialogRef.afterClosed().subscribe(confirmed => {
-        if (confirmed) {
-          this.clearForm();
-        }
+        if (confirmed) this.clearForm();
       });
     } else {
       this.clearForm();
@@ -840,38 +1095,42 @@ export class QualityComponent implements OnInit {
 
   clearForm(): void {
     this.editingId = null;
+    this.pendingSubmissionId = null;
+    this.selectedProduct = undefined;
     this.qualityForm.reset({
       date: new Date(),
       productId: '',
       lineId: '',
-      sample: '',
       testDate: new Date(),
-      strength: null,
-      standardStrength: null
+      productionRecordId: '',
+      productionDate: null,
+      notes: ''
+    });
+    (this.qualityForm.get('samples') as FormArray).controls.forEach(group => {
+      group.reset({ actualHeight: null, actualWeight: null, load: null });
     });
     this.qualityForm.markAsPristine();
-    this.noStandardStrengthWarning = false;
-    this.currentResult = null;
+    this.refreshConfig();
   }
 
   applyFilter(): void {
     this.filteredHistory = this.history.filter(record => {
-      // Search filter — also matches line name
       const searchLower = this.searchTerm.toLowerCase();
       const lineName = record.lineName ?? this.linesMap.get(record.lineId ?? '')?.name ?? '';
-      const matchesSearch = !this.searchTerm || 
+      const sampleText = record.samples?.length
+        ? `Samples ${record.samples.map(s => s.actualHeight).join(', ')} ${record.samples.map(s => s.actualWeight).join(', ')}`.toLowerCase()
+        : (record.sample ?? '');
+      const matchesSearch = !this.searchTerm ||
         record.productName.toLowerCase().includes(searchLower) ||
-        record.sample.toLowerCase().includes(searchLower) ||
-        record.result.toLowerCase().includes(searchLower) ||
+        sampleText.includes(searchLower) ||
+        this.eventResult(record).toLowerCase().includes(searchLower) ||
         lineName.toLowerCase().includes(searchLower);
 
-      // Date filter
       let matchesDate = true;
       if (this.dateFilter) {
         const recordDate = new Date(record.date);
         const today = new Date();
         today.setHours(0, 0, 0, 0);
-        
         if (this.dateFilter === 'today') {
           const testDate = new Date(recordDate);
           testDate.setHours(0, 0, 0, 0);
@@ -887,14 +1146,9 @@ export class QualityComponent implements OnInit {
         }
       }
 
-      // Product filter
       const matchesProduct = !this.productFilter || record.productId === this.productFilter;
-
-      // Line filter
       const matchesLine = !this.lineFilter || record.lineId === this.lineFilter;
-
-      // Result filter
-      const matchesResult = !this.resultFilter || record.result === this.resultFilter;
+      const matchesResult = !this.resultFilter || this.eventResult(record) === this.resultFilter;
 
       return matchesSearch && matchesDate && matchesProduct && matchesLine && matchesResult;
     });
@@ -921,7 +1175,8 @@ export class QualityComponent implements OnInit {
       const isAsc = sort.direction === 'asc';
       let valueA = a[sort.active as keyof QualityTest];
       let valueB = b[sort.active as keyof QualityTest];
-
+      valueA = valueA == null ? '' : valueA;
+      valueB = valueB == null ? '' : valueB;
       if (typeof valueA === 'string' && typeof valueB === 'string') {
         return this.compareStrings(valueA, valueB, isAsc);
       }
@@ -930,7 +1185,6 @@ export class QualityComponent implements OnInit {
       }
       return 0;
     });
-
     this.dataSource.data = this.filteredHistory;
   }
 
@@ -977,9 +1231,5 @@ export class QualityComponent implements OnInit {
 
   private formatDate(date: Date): string {
     return date.toISOString().split('T')[0];
-  }
-
-  private generateId(): string {
-    return `quality_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
 }

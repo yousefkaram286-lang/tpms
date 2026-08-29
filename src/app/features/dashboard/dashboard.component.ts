@@ -29,6 +29,7 @@ import {
   DashboardService, DatePreset, DateRange,
   DashboardData, DashboardStats,
   ProductionTrendPoint, ProductBreakdown, MaterialAggregate, QualityTrendPoint,
+  ProductPerformanceRow, LineStatusRow, OperationalAlert,
   RecentActivity
 } from '../../core/services/dashboard.service';
 import { ReportService, ReportType, ReportFormat } from '../../core/services/report.service';
@@ -391,7 +392,9 @@ export class ReportDialogComponent {
     { value: 'production', label: 'Production', icon: 'precision_manufacturing' },
     { value: 'materials', label: 'Materials', icon: 'science' },
     { value: 'quality', label: 'Quality', icon: 'verified' },
-    { value: 'complete', label: 'Complete Report', icon: 'summarize' }
+    { value: 'complete', label: 'Complete Report', icon: 'summarize' },
+    { value: 'daily', label: 'Daily Report', icon: 'calendar_today' },
+    { value: 'monthly', label: 'Monthly Report', icon: 'calendar_month' }
   ];
 
   presets = this.dashboardSvc.getPresets();
@@ -420,9 +423,11 @@ export class ReportDialogComponent {
       sessions: filtered.sessions,
       materials: filtered.materials,
       qualityTests: filtered.qualityTests,
+      releases: filtered.releases,
       products: this.data.products,
       shifts: this.data.shifts,
-      lines: this.data.lines
+      lines: this.data.lines,
+      materialsMaster: this.data.materialsMaster
     });
     this.dialogRef.close();
   }
@@ -520,6 +525,22 @@ export class ReportDialogComponent {
       <!-- Dashboard Content -->
       <div *ngIf="!loading && !error" class="dashboard-content">
 
+        <!-- Operational Alerts -->
+        <div *ngIf="alerts.length > 0" class="alerts-block">
+          <div
+            class="alert-item"
+            [class.alert-item--warning]="a.severity === 'warning'"
+            [class.alert-item--danger]="a.severity === 'danger'"
+            [class.alert-item--info]="a.severity === 'info'"
+            *ngFor="let a of alerts">
+            <mat-icon class="alert-item__icon">{{ a.icon }}</mat-icon>
+            <div class="alert-item__content">
+              <p class="alert-item__title">{{ a.title }}</p>
+              <p class="alert-item__desc">{{ a.description }}</p>
+            </div>
+          </div>
+        </div>
+
         <!-- KPI Cards -->
         <div class="dashboard-grid" id="kpi-grid">
           <app-card [compact]="true" class="stat-card-wrapper clickable" (click)="navigateTo('/production')">
@@ -554,7 +575,7 @@ export class ReportDialogComponent {
                 <mat-icon>verified</mat-icon>
               </div>
               <div class="stat-card__info">
-                <p class="stat-card__label">Quality Samples</p>
+                <p class="stat-card__label">Samples Tested</p>
                 <h3 class="stat-card__value">{{ stats.qualitySamples | number }}</h3>
                 <p class="stat-card__sub">samples</p>
               </div>
@@ -567,9 +588,22 @@ export class ReportDialogComponent {
                 <mat-icon>check_circle</mat-icon>
               </div>
               <div class="stat-card__info">
-                <p class="stat-card__label">Quality Pass Rate</p>
+                <p class="stat-card__label">Sample Pass Rate</p>
                 <h3 class="stat-card__value">{{ stats.passRate | number:'1.1-1' }}%</h3>
-                <p class="stat-card__sub">{{ stats.qualitySamples > 0 ? 'of ' + stats.qualitySamples + ' samples' : 'no data' }}</p>
+                <p class="stat-card__sub">{{ stats.qualitySamples > 0 ? 'of ' + stats.qualitySamples + ' samples tested' : 'no data' }}</p>
+              </div>
+            </div>
+          </app-card>
+
+          <app-card [compact]="true" class="stat-card-wrapper">
+            <div class="stat-card">
+              <div class="stat-card__icon" [ngClass]="stats.timeEfficiency >= 90 ? 'bg-success-light' : 'bg-warning-light'">
+                <mat-icon>timer</mat-icon>
+              </div>
+              <div class="stat-card__info">
+                <p class="stat-card__label">Time Efficiency</p>
+                <h3 class="stat-card__value">{{ stats.timeEfficiency | number:'1.1-1' }}%</h3>
+                <p class="stat-card__sub">Runtime / Available</p>
               </div>
             </div>
           </app-card>
@@ -630,6 +664,7 @@ export class ReportDialogComponent {
                       <th>Material</th>
                       <th class="text-right">Theoretical</th>
                       <th class="text-right">Actual</th>
+                      <th class="text-right">m³ (converted)</th>
                       <th class="text-right">Variance</th>
                     </tr>
                   </thead>
@@ -638,12 +673,20 @@ export class ReportDialogComponent {
                       <td>{{ m.material }}</td>
                       <td class="text-right">{{ m.theoreticalQuantity | number:'1.1-1' }} {{ m.unit }}</td>
                       <td class="text-right">{{ m.actualQuantity | number:'1.1-1' }} {{ m.unit }}</td>
+                      <td class="text-right">
+                        <span *ngIf="m.conversionStatus === 'OK' && m.unit === 'kg'">{{ m.cubicMeters | number:'1.1-2' }} m³</span>
+                        <span *ngIf="m.conversionStatus === 'OK' && m.unit !== 'kg'">—</span>
+                        <span *ngIf="m.conversionStatus === 'CONFIGURATION_REQUIRED'" class="config-required">CONFIGURATION REQUIRED</span>
+                      </td>
                       <td class="text-right" [class.variance-neg]="m.variance < 0" [class.variance-pos]="m.variance > 0">
                         {{ m.variance >= 0 ? '+' : '' }}{{ m.variance | number:'1.1-1' }} {{ m.unit }}
                       </td>
                     </tr>
                   </tbody>
                 </table>
+              </div>
+              <div *ngIf="materialConversionRequired" class="config-required-note">
+                Set SandKgPerM3 / AggregateKgPerM3 in the Material master to report Kg totals in cubic metres (CONFIGURATION REQUIRED).
               </div>
             </div>
           </app-card>
@@ -660,11 +703,11 @@ export class ReportDialogComponent {
               <div class="quality-legend">
                 <div class="quality-legend__item quality-legend__item--pass">
                   <span class="quality-legend__dot"></span>
-                  <span>PASS: {{ passCount }}</span>
+                  <span>Samples Passed: {{ passCount }}</span>
                 </div>
                 <div class="quality-legend__item quality-legend__item--fail">
                   <span class="quality-legend__dot"></span>
-                  <span>FAIL: {{ failCount }}</span>
+                  <span>Samples Failed: {{ failCount }}</span>
                 </div>
               </div>
               <div class="chart-wrapper chart-wrapper--sm">
@@ -674,11 +717,89 @@ export class ReportDialogComponent {
           </app-card>
         </div>
 
-        <!-- Charts Row 3: Quality Strength Trend -->
+        <!-- Charts Row 3: Quality Trend (Avg Compression per Day) -->
         <div *ngIf="qualityTrend.length > 0" class="charts-grid-single">
-          <app-card title="Quality Strength Trend (Avg MPa per Day)" class="chart-card chart-card--wide">
+          <app-card title="Quality Trend (Avg Compression per Day)" class="chart-card chart-card--wide">
             <div class="chart-wrapper">
               <canvas #qualityTrendChart></canvas>
+            </div>
+          </app-card>
+        </div>
+
+        <!-- Production vs Released Output -->
+        <div *ngIf="productPerformance.length > 0" class="charts-grid-single">
+          <app-card title="Production vs Released Output (by Product)" class="chart-card chart-card--wide">
+            <div class="mat-table-scroll">
+              <table class="mat-table compact-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th class="text-right">Presses</th>
+                    <th class="text-right">Press Production</th>
+                    <th class="text-right">Released Output</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr *ngFor="let row of productPerformance">
+                    <td>{{ row.productName }}</td>
+                    <td class="text-right">{{ row.presses | number }}</td>
+                    <td class="text-right">{{ row.produced | number }}</td>
+                    <td class="text-right">{{ row.releasedOutput | number }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p class="prod-output-note">
+                Production and Released Output are independent transactions. Pressed and released Products may differ on the same Line/date; no genealogy is implied.
+              </p>
+            </div>
+          </app-card>
+        </div>
+
+        <!-- Line Status -->
+        <div *ngIf="lineStatus.length > 0" class="charts-grid-single">
+          <app-card title="Line Status" class="chart-card chart-card--wide">
+            <div class="mat-table-scroll">
+              <table class="mat-table compact-table line-status-table">
+                <thead>
+                  <tr>
+                    <th>Line</th>
+                    <th>Products</th>
+                    <th class="text-right">Presses</th>
+                    <th class="text-right">Produced</th>
+                    <th class="text-right">Released</th>
+                    <th class="text-right">Mixes</th>
+                    <th class="text-right">Downtime (min)</th>
+                    <th class="text-right">Overtime (h)</th>
+                    <th class="text-right">Time Efficiency</th>
+                    <th class="text-right">Quality</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr *ngFor="let row of lineStatus">
+                    <td><strong>{{ row.lineName }}</strong></td>
+                    <td>
+                      <div class="line-products" *ngIf="row.products.length > 0; else noProducts">
+                        <div class="line-product" *ngFor="let pr of row.products">
+                          <span>{{ pr.productName }}</span>
+                          <span class="line-product__qty">{{ pr.produced | number }} pressed · {{ pr.releasedOutput | number }} released</span>
+                        </div>
+                      </div>
+                      <ng-template #noProducts>—</ng-template>
+                    </td>
+                    <td class="text-right">{{ row.presses | number }}</td>
+                    <td class="text-right">{{ row.produced | number }}</td>
+                    <td class="text-right">{{ row.releasedOutput | number }}</td>
+                    <td class="text-right">{{ row.mixCount | number }}</td>
+                    <td class="text-right">{{ row.downtimeMinutes | number }}</td>
+                    <td class="text-right">{{ row.overtimeHours | number:'1.0-1' }}</td>
+                    <td class="text-right">{{ row.timeEfficiency | number:'1.1-1' }}%</td>
+                    <td class="text-right">
+                      <span *ngIf="row.qualitySamples > 0">{{ row.qualityPassed }}/{{ row.qualitySamples }} samples passed</span>
+                      <span *ngIf="row.qualitySamples === 0">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </app-card>
         </div>
@@ -1181,6 +1302,78 @@ export class ReportDialogComponent {
     }
 
     .materials-table-wrapper { overflow: hidden; }
+
+    .config-required {
+      color: var(--warning, #b45309);
+      font-weight: var(--weight-medium);
+      font-size: var(--text-xs);
+      white-space: nowrap;
+    }
+
+    .config-required-note {
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+      background: var(--surface-alt);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-md);
+      margin-top: var(--space-3);
+    }
+
+    .prod-output-note {
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+      margin: var(--space-3) 0 0;
+      padding: 0 var(--space-1);
+    }
+
+    .line-status-table th, .line-status-table td { white-space: nowrap; }
+
+    .line-products { display: flex; flex-direction: column; gap: var(--space-1); min-width: 180px; }
+
+    .line-product {
+      display: flex;
+      flex-direction: column;
+      font-size: var(--text-xs);
+
+      &__qty { color: var(--text-tertiary); }
+    }
+
+    .alerts-block {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-3);
+      margin-bottom: var(--space-6);
+    }
+
+    .alert-item {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+
+      &--warning { background: var(--warning-light, #fffbeb); border-color: var(--warning, #d97706); }
+      &--danger  { background: var(--error-light, #fef2f2); border-color: var(--error, #ef4444); }
+      &--info    { background: var(--info-light, #eff6ff); border-color: var(--info, #2563eb); }
+
+      &__icon { flex-shrink: 0; color: inherit; }
+
+      &__content { flex: 1; min-width: 0; }
+
+      &__title {
+        margin: 0 0 2px;
+        font-size: var(--text-sm);
+        font-weight: var(--weight-semibold);
+        color: var(--text-primary);
+      }
+
+      &__desc {
+        margin: 0;
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+      }
+    }
   `]
 })
 export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -1202,18 +1395,24 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
   error = false;
 
   allData!: DashboardData;
-  filteredData: DashboardData = { productions: [], sessions: [], materials: [], qualityTests: [], products: [], shifts: [], lines: [] };
+  filteredData: DashboardData = { productions: [], sessions: [], materials: [], qualityTests: [], releases: [], products: [], shifts: [], lines: [], materialsMaster: [] };
 
-  stats: DashboardStats = { totalProduction: 0, totalMixes: 0, qualitySamples: 0, passRate: 0, totalCost: 0 };
+  stats: DashboardStats = { totalProduction: 0, totalMixes: 0, qualitySamples: 0, qualityPassed: 0, qualityFailed: 0, passRate: 0, totalCost: 0, timeEfficiency: 0 };
 
   productionTrend: ProductionTrendPoint[] = [];
   productionByProduct: ProductBreakdown[] = [];
+  productPerformance: ProductPerformanceRow[] = [];
+  lineStatus: LineStatusRow[] = [];
   materialAggregates: MaterialAggregate[] = [];
   qualityTrend: QualityTrendPoint[] = [];
   recentActivities: RecentActivity[] = [];
+  alerts: OperationalAlert[] = [];
 
-  get passCount(): number { return this.filteredData.qualityTests.filter(q => q.result === 'PASS').length; }
-  get failCount(): number { return this.filteredData.qualityTests.filter(q => q.result === 'FAIL').length; }
+  get passCount(): number { return this.stats.qualityPassed; }
+  get failCount(): number { return this.stats.qualityFailed; }
+  get materialConversionRequired(): boolean {
+    return this.materialAggregates.some(m => m.conversionStatus === 'CONFIGURATION_REQUIRED');
+  }
 
   // ─── Date Filter ──────────────────────────────────────────────────────────
   presets = this.dashboardSvc.getPresets();
@@ -1289,8 +1488,25 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
     this.stats = this.dashboardSvc.calcStats(this.filteredData);
     this.productionTrend = this.dashboardSvc.buildProductionTrend(this.filteredData.productions, this.currentRange);
     this.productionByProduct = this.dashboardSvc.buildProductionByProduct(this.filteredData.productions, this.allData.products);
-    this.materialAggregates = this.dashboardSvc.buildMaterialAggregates(this.filteredData.materials);
+    this.materialAggregates = this.dashboardSvc.buildMaterialAggregates(this.filteredData.materials, this.allData.materialsMaster);
     this.qualityTrend = this.dashboardSvc.buildQualityTrend(this.filteredData.qualityTests, this.currentRange);
+    this.productPerformance = this.dashboardSvc.buildProductPerformance(this.filteredData.productions, this.filteredData.releases, this.allData.products);
+    this.lineStatus = this.dashboardSvc.buildLineStatus({
+      productions: this.filteredData.productions,
+      releases: this.filteredData.releases,
+      materials: this.filteredData.materials,
+      qualityTests: this.filteredData.qualityTests,
+      sessions: this.filteredData.sessions,
+      lines: this.allData.lines,
+      products: this.allData.products
+    });
+    this.alerts = this.dashboardSvc.buildAlerts({
+      productions: this.filteredData.productions,
+      materials: this.filteredData.materials,
+      materialsMaster: this.allData.materialsMaster,
+      products: this.allData.products,
+      qualityTests: this.filteredData.qualityTests
+    });
     this.recentActivities = this.dashboardSvc.buildRecentActivities(
       this.filteredData.productions,
       this.filteredData.materials,
@@ -1396,7 +1612,7 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
       this.charts.push(new Chart(ctx, {
         type: 'doughnut',
         data: {
-          labels: ['PASS', 'FAIL'],
+          labels: ['Samples Passed', 'Samples Failed'],
           datasets: [{
             data: [this.passCount, this.failCount],
             backgroundColor: [successColor, errorColor],
@@ -1436,8 +1652,8 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
         data: {
           labels: this.qualityTrend.map(p => p.label),
           datasets: [{
-            label: 'Avg Strength (MPa)',
-            data: this.qualityTrend.map(p => p.avgStrength > 0 ? p.avgStrength : null),
+            label: 'Avg Compression',
+            data: this.qualityTrend.map(p => p.avgCompression > 0 ? p.avgCompression : null),
             borderColor: successColor,
             backgroundColor: gradient,
             borderWidth: 2,

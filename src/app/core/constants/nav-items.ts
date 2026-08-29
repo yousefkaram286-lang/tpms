@@ -17,6 +17,12 @@ export const NAV_ITEMS: NavItem[] = [
     route: '/production',
   },
   {
+    id: 'output-release',
+    label: 'Output Release',
+    icon: 'output',
+    route: '/output-release',
+  },
+  {
     id: 'materials',
     label: 'Materials',
     icon: 'inventory_2',

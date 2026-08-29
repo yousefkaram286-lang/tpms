@@ -35,7 +35,7 @@ import { ProductService } from '../../../core/services/product.service';
             formControlName="name" 
             class="form-control" 
             [class.is-invalid]="productForm.get('name')?.invalid && productForm.get('name')?.touched"
-            placeholder="e.g. Block 20"
+            placeholder="e.g. Block 25"
           >
           <div class="invalid-feedback" *ngIf="productForm.get('name')?.invalid && productForm.get('name')?.touched">
             Product Name is required and must be between 2 and 50 characters.
@@ -43,16 +43,123 @@ import { ProductService } from '../../../core/services/product.service';
         </div>
 
         <div class="form-group">
-          <label for="standardStrength">Standard Strength</label>
+          <label for="type">Type / Family</label>
+          <select 
+            id="type" 
+            formControlName="type" 
+            class="form-control"
+          >
+            <option value="">Not configured</option>
+            <option value="BLOCK">BLOCK (بلوك)</option>
+            <option value="SOLID">SOLID (مصمت)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="nameAr">Arabic Name</label>
+          <input 
+            type="text" 
+            id="nameAr" 
+            formControlName="nameAr" 
+            class="form-control"
+            placeholder="e.g. بلوك 25 (optional)"
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="dimensions">Dimensions</label>
+          <input 
+            type="text" 
+            id="dimensions" 
+            formControlName="dimensions" 
+            class="form-control"
+            placeholder="e.g. 40 × 20 × 25 cm (optional)"
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="densityKgPerM3">Density (kg/m³)</label>
+          <input 
+            type="number" 
+            id="densityKgPerM3" 
+            formControlName="densityKgPerM3" 
+            class="form-control"
+            placeholder="e.g. 1200 (optional)"
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="piecesPerPress">Pieces Per Press</label>
+          <input 
+            type="number" 
+            id="piecesPerPress" 
+            formControlName="piecesPerPress" 
+            class="form-control"
+            [class.is-invalid]="productForm.get('piecesPerPress')?.invalid && productForm.get('piecesPerPress')?.touched"
+            placeholder="e.g. 10.5"
+          >
+          <div class="invalid-feedback" *ngIf="productForm.get('piecesPerPress')?.invalid && productForm.get('piecesPerPress')?.touched">
+            Must be greater than 0 when provided.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="productArea">Product Area</label>
+          <input 
+            type="number" 
+            id="productArea" 
+            formControlName="productArea" 
+            class="form-control"
+            [class.is-invalid]="productForm.get('productArea')?.invalid && productForm.get('productArea')?.touched"
+            placeholder="e.g. 0.1"
+          >
+          <div class="invalid-feedback" *ngIf="productForm.get('productArea')?.invalid && productForm.get('productArea')?.touched">
+            Must be greater than 0 when provided.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="standardStrength">Compression Standard</label>
           <input 
             type="number" 
             id="standardStrength" 
             formControlName="standardStrength" 
             class="form-control"
             [class.is-invalid]="productForm.get('standardStrength')?.invalid && productForm.get('standardStrength')?.touched"
+            placeholder="e.g. 15"
           >
           <div class="invalid-feedback" *ngIf="productForm.get('standardStrength')?.invalid && productForm.get('standardStrength')?.touched">
             Must be greater than 0.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="standardHeight">Standard Height</label>
+          <input 
+            type="number" 
+            id="standardHeight" 
+            formControlName="standardHeight" 
+            class="form-control"
+            [class.is-invalid]="productForm.get('standardHeight')?.invalid && productForm.get('standardHeight')?.touched"
+            placeholder="e.g. 200 (optional)"
+          >
+          <div class="invalid-feedback" *ngIf="productForm.get('standardHeight')?.invalid && productForm.get('standardHeight')?.touched">
+            Must be greater than 0 when provided.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="standardWeight">Standard Weight (kg)</label>
+          <input 
+            type="number" 
+            id="standardWeight" 
+            formControlName="standardWeight" 
+            class="form-control"
+            [class.is-invalid]="productForm.get('standardWeight')?.invalid && productForm.get('standardWeight')?.touched"
+            placeholder="e.g. 12 (optional)"
+          >
+          <div class="invalid-feedback" *ngIf="productForm.get('standardWeight')?.invalid && productForm.get('standardWeight')?.touched">
+            Must be greater than 0 when provided.
           </div>
         </div>
 
@@ -216,7 +323,15 @@ export class ProductDialogComponent implements OnInit {
     
     this.productForm = this.fb.group({
       name: ['', [Validators.required, Validators.minLength(2), Validators.maxLength(50)]],
+      type: [''],
+      nameAr: ['', [Validators.maxLength(50)]],
+      dimensions: ['', [Validators.maxLength(100)]],
+      densityKgPerM3: [null, [Validators.min(0.01)]],
+      piecesPerPress: [null, [Validators.min(0.01)]],
+      productArea: [null, [Validators.min(0.01)]],
       standardStrength: [null, [Validators.required, Validators.min(0.01)]],
+      standardHeight: [null, [Validators.min(0.01)]],
+      standardWeight: [null, [Validators.min(0.01)]],
       active: [true]
     });
   }
@@ -225,7 +340,15 @@ export class ProductDialogComponent implements OnInit {
     if (this.isEditMode && this.data) {
       this.productForm.patchValue({
         name: this.data.name,
+        type: this.data.type ?? '',
+        nameAr: this.data.nameAr ?? '',
+        dimensions: this.data.dimensions ?? '',
+        densityKgPerM3: this.data.densityKgPerM3 ?? null,
+        piecesPerPress: this.data.piecesPerPress ?? null,
+        productArea: this.data.productArea ?? null,
         standardStrength: this.data.standardStrength,
+        standardHeight: this.data.standardHeight ?? null,
+        standardWeight: this.data.standardWeight ?? null,
         active: this.data.active
       });
     }
@@ -246,6 +369,9 @@ export class ProductDialogComponent implements OnInit {
     
     // Trim text
     formValue.name = formValue.name.trim();
+    if (formValue.type === '') { formValue.type = undefined; }
+    if (formValue.nameAr) { formValue.nameAr = formValue.nameAr.trim(); }
+    if (formValue.dimensions) { formValue.dimensions = formValue.dimensions.trim(); }
 
     if (this.isEditMode && this.data) {
       const updatedProduct: Product = {

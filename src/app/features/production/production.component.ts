@@ -10,7 +10,8 @@ import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { PageHeaderComponent } from '../../shared/components/page-header/page-header.component';
 import { EmptyStateComponent } from '../../shared/components/empty-state/empty-state.component';
 import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
-import { forkJoin } from 'rxjs';
+import { forkJoin, of, Observable } from 'rxjs';
+import { switchMap, map } from 'rxjs/operators';
 import { ProductionService } from '../../core/services/production.service';
 import { ProductionSessionService } from '../../core/services/production-session.service';
 import { ProductService } from '../../core/services/product.service';
@@ -26,6 +27,8 @@ import { Shift } from '../../core/models/shift.model';
 import { Machine } from '../../core/models/machine.model';
 import { ProductMachineConfig } from '../../core/models/product-machine.model';
 import { ProductionViewDialogComponent } from './production-view-dialog.component';
+import { ProductionUtil, SubmissionGuard } from '../../core/utils/production.util';
+import { MasterDataUtil } from '../../core/utils/master-data.util';
 
 const DOWNTIME_REASONS = [
   'Machine Breakdown',
@@ -86,12 +89,11 @@ const DOWNTIME_REASONS = [
               </div>
 
               <div class="form-group">
-                <label>Shift *</label>
+                <label>Shift</label>
                 <select formControlName="shiftId" class="form-control" [class.is-invalid]="isInvalid('shiftId')">
                   <option value="" disabled>Select Shift</option>
                   <option *ngFor="let shift of activeShifts" [value]="shift.id">{{ shift.name }}</option>
                 </select>
-                <div class="invalid-feedback" *ngIf="isInvalid('shiftId')">Shift is required.</div>
               </div>
 
               <div class="form-group">
@@ -104,18 +106,16 @@ const DOWNTIME_REASONS = [
               </div>
 
               <div class="form-group">
-                <label>Machine *</label>
+                <label>Machine</label>
                 <select formControlName="machineId" class="form-control" (change)="onMachineChange()" [class.is-invalid]="isInvalid('machineId')">
                   <option value="" disabled>Select Machine</option>
                   <option *ngFor="let machine of filteredMachines" [value]="machine.id">{{ machine.name }}</option>
                 </select>
-                <div class="invalid-feedback" *ngIf="isInvalid('machineId')">Machine is required.</div>
               </div>
 
               <div class="form-group">
-                <label>Supervisor *</label>
+                <label>Supervisor</label>
                 <input type="text" formControlName="supervisor" class="form-control" [class.is-invalid]="isInvalid('supervisor')" placeholder="Supervisor name">
-                <div class="invalid-feedback" *ngIf="isInvalid('supervisor')">Supervisor is required.</div>
               </div>
             </div>
 
@@ -145,7 +145,7 @@ const DOWNTIME_REASONS = [
                 <div class="col-pieces form-group mb-0">
                   <input type="number" formControlName="piecesPerPress" class="form-control readonly-input" readonly tabindex="-1">
                   <div class="invalid-feedback" *ngIf="item.get('piecesPerPress')?.hasError('noConfig')" style="display: block;">
-                    No config
+                    Pieces/Press not set in Product master data
                   </div>
                 </div>
 
@@ -172,15 +172,6 @@ const DOWNTIME_REASONS = [
                   <mat-icon>add</mat-icon> Add Product
                 </button>
               </div>
-            </div>
-
-            <!-- Released Output -->
-            <div class="form-row" style="margin-top: 16px; justify-content: flex-end;">
-               <div class="form-group" style="width: 250px;">
-                  <label>Released Output (Actual) *</label>
-                  <input type="number" formControlName="releasedOutput" class="form-control" min="0" [class.is-invalid]="isInvalid('releasedOutput')">
-                  <div class="invalid-feedback" *ngIf="isInvalid('releasedOutput')">Released Output is required and must be >= 0.</div>
-               </div>
             </div>
 
             <hr class="divider">
@@ -248,10 +239,6 @@ const DOWNTIME_REASONS = [
                   <span class="s-value">{{ getTotalProduced() | number }}</span>
                </div>
                <div class="summary-item">
-                  <span class="s-label">Released Output</span>
-                  <span class="s-value released">{{ productionForm.get('releasedOutput')?.value || 0 | number }}</span>
-               </div>
-               <div class="summary-item">
                   <span class="s-label">Total Presses</span>
                   <span class="s-value">{{ getTotalPresses() | number }}</span>
                </div>
@@ -263,6 +250,11 @@ const DOWNTIME_REASONS = [
                   <span class="s-label">Overtime</span>
                   <span class="s-value overtime">{{ productionForm.get('overtimeHours')?.value || 0 }} hrs</span>
                </div>
+            </div>
+
+            <div *ngIf="saveError" class="save-error">
+              <mat-icon>error_outline</mat-icon>
+              <span>{{ saveError }}</span>
             </div>
 
             <div class="form-actions">
@@ -503,6 +495,25 @@ const DOWNTIME_REASONS = [
       display: flex;
       align-items: center;
       gap: 4px;
+    }
+
+    .save-error {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-3) var(--space-4);
+      background: var(--error-light, rgba(239, 68, 68, 0.08));
+      border: 1px solid var(--error);
+      border-radius: var(--radius-md);
+      color: var(--error);
+      font-size: var(--text-sm);
+      font-weight: var(--weight-medium);
+
+      mat-icon {
+        font-size: 18px;
+        width: 18px;
+        height: 18px;
+      }
     }
 
     .divider {
@@ -793,6 +804,9 @@ export class ProductionComponent implements OnInit {
   productionForm!: FormGroup;
   saving = false;
   editingSessionId: string | null = null;
+  private pendingSessionId: string | null = null;
+  saveError = '';
+  private submissionGuard = new SubmissionGuard();
   
   downtimeReasons = DOWNTIME_REASONS;
 
@@ -834,14 +848,13 @@ export class ProductionComponent implements OnInit {
   private initForm(): void {
     this.productionForm = this.fb.group({
       date: [new Date(), Validators.required],
-      shiftId: ['', Validators.required],
+      shiftId: [''],
       lineId: ['', Validators.required],
-      machineId: ['', Validators.required],
-      supervisor: ['', Validators.required],
+      machineId: [''],
+      supervisor: [''],
       items: this.fb.array([]),
       
       // Session fields
-      releasedOutput: [0, [Validators.required, Validators.min(0)]],
       overtime: [false],
       overtimeHours: [{value: 0, disabled: true}, [Validators.min(0)]],
       dailyLineTime: this.fb.array([]),
@@ -940,22 +953,19 @@ export class ProductionComponent implements OnInit {
   private updateRowConfig(index: number): void {
     const row = this.items.at(index);
     const productId = row.get('productId')?.value;
-    const lineId = this.productionForm.get('lineId')?.value;
-    const machineId = this.productionForm.get('machineId')?.value;
 
-    if (!productId || !lineId || !machineId) {
+    if (!productId) {
       row.get('piecesPerPress')?.setValue(0);
       this.calculateRowProduced(index);
       return;
     }
 
-    const config = this.configs.find(c => 
-      c.productId === productId && 
-      c.machineId === machineId
-    );
+    // PiecesPerPress is supplied by Product master data.
+    const product = this.productsMap.get(productId);
+    const pieces = MasterDataUtil.piecesPerPressOf(product);
 
-    if (config) {
-      row.get('piecesPerPress')?.setValue(config.piecesPerPress);
+    if (ProductionUtil.isConfigured(pieces)) {
+      row.get('piecesPerPress')?.setValue(pieces!);
       row.get('piecesPerPress')?.setErrors(null);
     } else {
       row.get('piecesPerPress')?.setValue(0);
@@ -969,7 +979,7 @@ export class ProductionComponent implements OnInit {
     const row = this.items.at(index);
     const pieces = row.get('piecesPerPress')?.value || 0;
     const presses = row.get('presses')?.value || 0;
-    row.get('produced')?.setValue(pieces * presses);
+    row.get('produced')?.setValue(ProductionUtil.calculateProduced(pieces, presses));
   }
 
   getTotalProduced(): number {
@@ -997,32 +1007,126 @@ export class ProductionComponent implements OnInit {
   }
 
   saveProduction(): void {
+    if (this.saving) return;
+    if (!this.submissionGuard.acquire()) return;
+    this.saveError = '';
+
     if (this.productionForm.invalid) {
       this.productionForm.markAllAsTouched();
+      this.submissionGuard.release();
       return;
     }
 
-    // Verify all rows have config
-    const hasConfigErrors = this.items.controls.some(row => row.get('piecesPerPress')?.hasError('noConfig'));
-    if (hasConfigErrors) {
+    const formValue = this.productionForm.getRawValue();
+
+    // ── Reference integrity ──────────────────────────────────────────────
+    const line = this.linesMap.get(formValue.lineId);
+    if (!line) {
+      this.saveError = 'Selected Line is not valid. Production must be recorded per Production Line.';
+      this.submissionGuard.release();
       return;
+    }
+
+    for (const item of formValue.items) {
+      if (!ProductionUtil.isValidPressCount(item.presses)) {
+        this.saveError = 'Press count cannot be negative.';
+        this.submissionGuard.release();
+        return;
+      }
+      const product = this.productsMap.get(item.productId);
+      if (!product || !product.active) {
+        this.saveError = 'Selected product is not valid or not active.';
+        this.submissionGuard.release();
+        return;
+      }
+      if (!ProductionUtil.isConfigured(MasterDataUtil.piecesPerPressOf(product))) {
+        this.saveError = `Product "${product.name}" has no PiecesPerPress configured. Set it in Settings > Products before recording production.`;
+        this.submissionGuard.release();
+        return;
+      }
     }
 
     this.saving = true;
-    const formValue = this.productionForm.getRawValue();
-    
-    // Generate or reuse session ID
-    const sessionId = this.editingSessionId || this.generateId('sess_');
-    const isoDate = this.formatDate(formValue.date);
 
-    // Build the session object
+    const isoDate = this.formatDate(formValue.date);
+    const sessionId = this.editingSessionId
+      || this.pendingSessionId
+      || this.generateId('sess_');
+    if (!this.editingSessionId) {
+      this.pendingSessionId = sessionId;
+    }
+
+    let records: Production[];
+    try {
+      records = this.buildItemRecords(sessionId, isoDate, formValue);
+    } catch (err: any) {
+      this.saveError = err?.message || 'Invalid production data.';
+      this.saving = false;
+      this.submissionGuard.release();
+      return;
+    }
+
+    if (records.length === 0) {
+      this.saveError = 'At least one product line is required.';
+      this.saving = false;
+      this.submissionGuard.release();
+      return;
+    }
+
+    if (this.editingSessionId) {
+      this.saveEditedSession(sessionId, isoDate, formValue, records);
+    } else {
+      this.saveNewSession(sessionId, isoDate, formValue, records);
+    }
+  }
+
+  /**
+   * Builds Production records. ProducedQuantity is ALWAYS recomputed from
+   * NumberOfPresses × PiecesPerPress (snapshot); form-supplied values are ignored.
+   *
+   * New entries use deterministic record ids (sessionId:index) so retries of the
+   * same submission produce identical primary keys — IndexedDB rejects the duplicate.
+   * Edit mode reuses existing record ids by consuming them in FIFO order so that
+   * same-product repeated rows are handled correctly.
+   */
+  private buildItemRecords(sessionId: string, isoDate: string, formValue: any): Production[] {
+    const existingItems = this.editingSessionId
+      ? this.history.filter(h => h.sessionId === this.editingSessionId)
+      : [];
+    const remaining = [...existingItems];
+
+    return formValue.items.map((item: any, index: number) => {
+      let existing: Production | undefined;
+      if (remaining.length > 0) {
+        existing = remaining.shift();
+      }
+      const createdAt = existing?.createdAt || new Date().toISOString();
+
+      return this.productionService.createProductionRecord({
+        id: existing?.id || `${sessionId}:${index}`,
+        sessionId,
+        date: isoDate,
+        lineId: formValue.lineId,
+        productId: item.productId,
+        shiftId: formValue.shiftId || undefined,
+        supervisor: (formValue.supervisor || '').trim(),
+        piecesPerPress: item.piecesPerPress,
+        presses: item.presses,
+        machineId: formValue.machineId || undefined,
+        createdAt
+      });
+    });
+  }
+
+  private buildSessionRecord(sessionId: string, isoDate: string, formValue: any): ProductionSession {
+    const existing = this.editingSessionId ? this.sessionsMap.get(this.editingSessionId) : undefined;
+
     const sessionRecord: ProductionSession = {
       id: sessionId,
       date: isoDate,
-      shiftId: formValue.shiftId,
+      shiftId: formValue.shiftId || '',
       lineId: formValue.lineId,
-      supervisor: formValue.supervisor.trim(),
-      releasedOutput: formValue.releasedOutput,
+      supervisor: (formValue.supervisor || '').trim(),
       overtime: formValue.overtime,
       overtimeHours: formValue.overtimeHours || 0,
       dailyLineTime: formValue.dailyLineTime.map((lt: any) => ({
@@ -1034,70 +1138,139 @@ export class ProductionComponent implements OnInit {
         notes: lt.notes
       })),
       notes: formValue.notes || '',
-      createdAt: this.editingSessionId ? this.sessionsMap.get(this.editingSessionId)?.createdAt || new Date().toISOString() : new Date().toISOString(),
+      createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
 
-    // 1. Save Session
-    const sessionOp$ = this.editingSessionId 
-      ? this.productionSessionService.update(sessionRecord)
-      : this.productionSessionService.create(sessionRecord);
-      
-    sessionOp$.subscribe({
-      next: () => {
-         // 2. Clear old items if editing
-         if (this.editingSessionId) {
-            // Find old items
-            const oldItems = this.history.filter(h => h.sessionId === this.editingSessionId);
-            const deleteOps$ = oldItems.map(item => this.productionService.delete(item.id));
-            if (deleteOps$.length > 0) {
-               forkJoin(deleteOps$).subscribe(() => this.saveNewItems(sessionId, formValue, isoDate));
-            } else {
-               this.saveNewItems(sessionId, formValue, isoDate);
-            }
-         } else {
-            this.saveNewItems(sessionId, formValue, isoDate);
-         }
-      },
-      error: (err) => {
-         console.error('Error saving session:', err);
-         this.saving = false;
-      }
-    });
-  }
-  
-  private saveNewItems(sessionId: string, formValue: any, isoDate: string): void {
-     const saves$ = formValue.items.map((item: any) => {
-      const production: Production = {
-        id: this.generateId('prod_'),
-        sessionId: sessionId,
-        date: isoDate,
-        shiftId: formValue.shiftId,
-        lineId: formValue.lineId,
-        machineId: formValue.machineId,
-        supervisor: formValue.supervisor.trim(),
-        productId: item.productId,
-        piecesPerPress: item.piecesPerPress,
-        presses: item.presses,
-        produced: item.produced,
-        releasedOutput: formValue.releasedOutput, // denormalized for backward compat
-        createdAt: new Date().toISOString()
-      };
-      return this.productionService.create(production);
-    });
+    // Legacy-only: preserve any previously releasedOutput on edit so the
+    // OutputRelease migration never loses historical data. New records omit it.
+    if (existing && typeof existing.releasedOutput === 'number') {
+      sessionRecord.releasedOutput = existing.releasedOutput;
+    }
 
-    forkJoin(saves$).subscribe({
-      next: () => {
-        this.saving = false;
-        this.editingSessionId = null;
-        this.clearForm();
-        this.loadHistory(); // Reloads both items and sessions
+    return sessionRecord;
+  }
+
+  private saveNewSession(sessionId: string, isoDate: string, formValue: any, records: Production[]): void {
+    const sessionRecord = this.buildSessionRecord(sessionId, isoDate, formValue);
+    type SaveResult = { created: Production[]; scenario: 'fresh' | 'already-saved' | 'records-exist' | 'replaced-orphans' };
+
+    // Non-destructive idempotency: check what already exists for this sessionId.
+    // Never delete valid Production records unless we are certain about what replaces them.
+    (this.productionService.getBySessionId(sessionId).pipe(
+      switchMap(existing => {
+        // ── Scenario 1: Nothing exists → fresh save ──────────────────────
+        if (existing.length === 0) {
+          return forkJoin(records.map(r => this.productionService.create(r)))
+            .pipe(map((created: Production[]) => ({ created, scenario: 'fresh' as const } satisfies SaveResult)));
+        }
+
+        // ── Scenario 2: Session already exists → fully persisted ─────────
+        const sessionExists = this.sessionsMap.has(sessionId);
+        if (sessionExists) {
+          return of<SaveResult>({ created: existing, scenario: 'already-saved' });
+        }
+
+        // ── Scenario 3: Records exist but no session (partial failure) ───
+        const existingIds = new Set(existing.map(r => r.id));
+        const newIds = new Set(records.map(r => r.id));
+        const allMatch = existingIds.size === newIds.size
+          && [...existingIds].every(id => newIds.has(id));
+
+        if (allMatch) {
+          return of<SaveResult>({ created: existing, scenario: 'records-exist' });
+        }
+
+        // Content changed on retry (different ids) — the old records are
+        // orphans from a previous failed attempt. Safe to remove them.
+        return forkJoin(existing.map(r => this.productionService.delete(r.id)))
+          .pipe(
+            switchMap(() => forkJoin(records.map(r => this.productionService.create(r)))),
+            map((created: Production[]) => ({ created, scenario: 'replaced-orphans' as const } satisfies SaveResult))
+          );
+      })
+    ) as Observable<SaveResult>).subscribe({
+      next: (result: SaveResult) => {
+        const { created, scenario } = result;
+        if (scenario === 'already-saved' || scenario === 'records-exist') {
+          // Session may or may not exist — create if missing.
+          if (!this.sessionsMap.has(sessionId)) {
+            this.productionSessionService.create(sessionRecord).subscribe({
+              next: () => this.finishSave(),
+              error: (err) => {
+                console.error('Error saving session (idempotent path):', err);
+                this.saveError = 'Production records are saved but the session header failed. Please reload and verify.';
+                this.saving = false;
+                this.submissionGuard.release();
+              }
+            });
+          } else {
+            this.finishSave();
+          }
+          return;
+        }
+
+        // fresh or replaced-orphans → create session, rollback on failure
+        this.productionSessionService.create(sessionRecord).subscribe({
+          next: () => this.finishSave(),
+          error: (err) => {
+            if (scenario === 'fresh') {
+              const rollback$ = created.map(r => this.productionService.delete(r.id));
+              forkJoin(rollback$).subscribe(() => {});
+            }
+            console.error('Error saving session:', err);
+            this.saveError = 'Failed to persist the production session. No production data was saved.';
+            this.saving = false;
+            this.submissionGuard.release();
+          }
+        });
       },
       error: (err) => {
         console.error('Error saving production items:', err);
+        this.saveError = 'Failed to persist production records. No production data was saved.';
         this.saving = false;
+        this.submissionGuard.release();
       }
     });
+  }
+
+  private saveEditedSession(sessionId: string, isoDate: string, formValue: any, records: Production[]): void {
+    const sessionRecord = this.buildSessionRecord(sessionId, isoDate, formValue);
+    const existingItems = this.history.filter(h => h.sessionId === this.editingSessionId);
+
+    const removed = existingItems.filter(
+      ex => !records.some(r => r.id === ex.id)
+    );
+    const updates = records.filter(r =>
+      existingItems.some(ex => ex.id === r.id)
+    );
+    const creates = records.filter(r =>
+      !existingItems.some(ex => ex.id === r.id)
+    );
+
+    forkJoin(updates.map(r => this.productionService.update(r))).pipe(
+      switchMap(() => forkJoin(creates.map(r => this.productionService.create(r)))),
+      switchMap(() => forkJoin(removed.map(r => this.productionService.delete(r.id)))),
+      switchMap(() => this.productionSessionService.update(sessionRecord))
+    ).subscribe({
+      next: () => this.finishSave(),
+      error: (err) => {
+        console.error('Error updating session:', err);
+        this.saveError = 'Failed to persist the edited session. Existing records were left unchanged.';
+        this.saving = false;
+        this.submissionGuard.release();
+        this.loadHistory();
+      }
+    });
+  }
+
+  private finishSave(): void {
+    this.saving = false;
+    this.submissionGuard.release();
+    this.editingSessionId = null;
+    this.pendingSessionId = null;
+    this.clearForm();
+    this.loadHistory();
   }
   
   editSession(record: Production): void {
@@ -1123,7 +1296,6 @@ export class ProductionComponent implements OnInit {
         shiftId: session.shiftId,
         lineId: session.lineId,
         supervisor: session.supervisor,
-        releasedOutput: session.releasedOutput,
         overtime: session.overtime,
         overtimeHours: session.overtimeHours,
         notes: session.notes
@@ -1251,8 +1423,9 @@ export class ProductionComponent implements OnInit {
 
   clearForm(): void {
     this.editingSessionId = null;
+    this.pendingSessionId = null;
     this.items.clear();
-    this.addItem(); // add one empty row
+    this.addItem();
 
     this.productionForm.reset({
       date: new Date(),
@@ -1260,12 +1433,12 @@ export class ProductionComponent implements OnInit {
       lineId: '',
       machineId: '',
       supervisor: '',
-      releasedOutput: 0,
       overtime: false,
       overtimeHours: {value: 0, disabled: true},
       notes: ''
     });
     
+    this.saveError = '';
     this.buildLineTimeControls();
     this.filteredMachines = [];
     this.productionForm.markAsPristine();
