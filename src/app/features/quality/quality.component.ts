@@ -175,7 +175,7 @@ type EventResult = 'PASS' | 'FAIL' | 'CONFIGURATION_REQUIRED' | 'PENDING';
                     </tr>
                   </thead>
                   <tbody>
-                    <tr *ngFor="let g of sampleGroups(); let i = index">
+                    <tr *ngFor="let g of sampleGroups(); let i = index" [formGroup]="g">
                       <td class="sample-label">Sample {{ i + 1 }}</td>
                       <td>
                         <input type="number" min="0.01" step="0.1" formControlName="actualHeight"
@@ -804,6 +804,7 @@ export class QualityComponent implements OnInit, OnDestroy {
     this.qualityForm.valueChanges
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => this.recomputeSamples());
+    this.recomputeSamples();
   }
 
   ngOnDestroy(): void {

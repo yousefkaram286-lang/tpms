@@ -1489,7 +1489,7 @@ export class ReportService {
   }
 
   private buildPdfDoc(p: ReportParams): jsPDF {
-    const landscape = p.type === 'daily' || p.type === 'monthly';
+    const landscape = p.type === 'daily' || p.type === 'monthly' || p.type === 'quality';
     const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
 
     switch (p.type) {
@@ -1618,7 +1618,7 @@ export class ReportService {
 
   // ─── PDF Table Helper ──────────────────────────────────────────────────────
 
-  private drawTable(doc: jsPDF, head: string[][], body: string[][], startY: number): number {
+  private drawTable(doc: jsPDF, head: string[][], body: string[][], startY: number, columnStylesOverride?: Record<number, object>, avoidRowSplit = false): number {
     autoTable(doc, {
       head,
       body,
@@ -1647,7 +1647,11 @@ export class ReportService {
         halign: 'left',
         valign: 'middle'
       },
-      columnStyles: this.buildColumnStyles(head[0]?.length ?? 0),
+      columnStyles: {
+        ...this.buildColumnStyles(head[0]?.length ?? 0),
+        ...(columnStylesOverride ?? {})
+      },
+      ...(avoidRowSplit ? { rowPageBreak: 'avoid' as const } : {}),
       didDrawPage: (data) => this.addPageFooter(doc, data.pageNumber)
     });
 
@@ -1662,6 +1666,52 @@ export class ReportService {
         styles[i] = { halign: 'right' as const };
       }
     }
+    return styles;
+  }
+
+  /**
+   * Quality table header — the confirmed 16 Quality columns. Long labels are kept
+   * verbatim so landscape headers read clearly instead of compressed abbreviations.
+   */
+  private buildQualityHead(): string[][] {
+    return [['Date', 'Product', 'Line', 'Test Date', 'Sample',
+      'Actual Height', 'Standard Height', 'Height Difference',
+      'Actual Weight (kg)', 'Standard Weight (kg)', 'Weight Difference (kg)',
+      'Load (kN)', 'Area (m²)', 'Compression', 'Compression Standard', 'Result']];
+  }
+
+  /**
+   * Landscape A4 = 297mm wide; 14mm margins each side leave 269mm usable.
+   * Explicit widths keep date/number columns single-line, products/lines readable,
+   * and PASS / FAIL visible as text; numeric columns are right-aligned.
+   */
+  private buildQualityColumnStyles(): Record<number, object> {
+    const widths: number[] = [
+      22, // Date
+      24, // Product
+      17, // Line
+      24, // Test Date
+      15, // Sample
+      15, // Actual Height
+      15, // Standard Height
+      15, // Height Difference
+      17, // Actual Weight (kg)
+      17, // Standard Weight (kg)
+      17, // Weight Difference (kg)
+      12, // Load (kN)
+      11, // Area (m²)
+      15, // Compression
+      17, // Compression Standard
+      14  // Result
+    ];
+    const styles: Record<number, object> = {};
+    widths.forEach((cellWidth, i) => {
+      const style: { cellWidth: number; halign?: 'left' | 'right' } = { cellWidth };
+      if (i >= 5 && i <= 14) {
+        style.halign = 'right';
+      }
+      styles[i] = style;
+    });
     return styles;
   }
 
@@ -1857,9 +1907,9 @@ export class ReportService {
       y = this.drawNoData(doc, y);
     } else {
       y = this.drawSectionTitle(doc, 'Quality Test Results', y);
-      const head = [['Date', 'Product', 'Line', 'Test Date', 'Sample', 'Act Ht', 'Std Ht', 'Ht Diff', 'Act Wt (kg)', 'Std Wt (kg)', 'Wt Diff (kg)', 'Load (kN)', 'Area (m²)', 'Compression', 'Comp Std', 'Result']];
+      const head = this.buildQualityHead();
       const body = this.buildQualityBody(p);
-      y = this.drawTable(doc, head, body, y);
+      y = this.drawTable(doc, head, body, y, this.buildQualityColumnStyles(), true);
 
       y += 3;
       y = this.checkPageBreak(doc, y, 24, p);

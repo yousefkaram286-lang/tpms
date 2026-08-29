@@ -131,6 +131,9 @@ import { Component as NgComponent } from '@angular/core';
     .report-dialog {
       width: 480px;
       max-width: 95vw;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
       background: var(--surface);
       color: var(--text-primary);
     }
@@ -141,6 +144,7 @@ import { Component as NgComponent } from '@angular/core';
       gap: var(--space-3);
       padding: var(--space-5) var(--space-6);
       border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
 
       mat-icon.report-dialog__icon {
         color: var(--accent);
@@ -172,6 +176,8 @@ import { Component as NgComponent } from '@angular/core';
       display: flex;
       flex-direction: column;
       gap: var(--space-6);
+      overflow-y: auto;
+      min-height: 0;
     }
 
     .field-group > label {
@@ -319,6 +325,7 @@ import { Component as NgComponent } from '@angular/core';
       gap: var(--space-3);
       padding: var(--space-4) var(--space-6);
       border-top: 1px solid var(--border-subtle);
+      flex-shrink: 0;
     }
 
     .btn-cancel {

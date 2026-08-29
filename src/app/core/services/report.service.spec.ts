@@ -789,4 +789,75 @@ describe('ReportService', () => {
       expect(kpi(ws, 'Sample Pass Rate (%)')).toBe('100.0%');
     });
   });
+
+  // ═══════════ QUALITY PDF LANDSCAPE LAYOUT ═══════════
+
+  describe('QUALITY PDF LANDSCAPE LAYOUT', () => {
+
+    const EXP_HEADS = ['Date', 'Product', 'Line', 'Test Date', 'Sample',
+      'Actual Height', 'Standard Height', 'Height Difference',
+      'Actual Weight (kg)', 'Standard Weight (kg)', 'Weight Difference (kg)',
+      'Load (kN)', 'Area (m²)', 'Compression', 'Compression Standard', 'Result'];
+
+    it('quality PDF opens in LANDSCAPE (297 × 210 mm)', () => {
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'quality', format: 'pdf', qualityTests: [makeQuality()] }));
+      expect(doc.internal.pageSize.getWidth()).toBeCloseTo(297, 1);
+      expect(doc.internal.pageSize.getHeight()).toBeCloseTo(210, 1);
+      expect(doc.internal.pageSize.getWidth()).toBeGreaterThan(doc.internal.pageSize.getHeight());
+    });
+
+    it('production PDF stays PORTRAIT (only Quality is flipped to landscape)', () => {
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'production', format: 'pdf' }));
+      expect(doc.internal.pageSize.getWidth()).toBeLessThan(doc.internal.pageSize.getHeight());
+    });
+
+    it('renders the confirmed 16 Quality columns in order with full readable headers', () => {
+      const head = (svc as any).buildQualityHead() as string[][];
+      expect(head.length).toBe(1);
+      expect(head[0]).toEqual(EXP_HEADS);
+      expect(head[0].length).toBe(16);
+    });
+
+    it('landscape column widths fit the 269mm usable width and keep numeric columns wide enough', () => {
+      const styles = (svc as any).buildQualityColumnStyles() as Record<number, { cellWidth: number; halign?: string }>;
+      const total = Object.keys(styles).reduce((s, k) => s + styles[Number(k)].cellWidth, 0);
+      expect(total).toBeLessThanOrEqual(269);
+      Object.keys(styles).forEach(k => expect(styles[Number(k)].cellWidth).toBeGreaterThanOrEqual(11));
+      expect(styles[0]).toEqual(jasmine.objectContaining({ cellWidth: 22 }));
+      expect(styles[1]).toEqual(jasmine.objectContaining({ cellWidth: 24 }));
+      expect(styles[11]).toEqual(jasmine.objectContaining({ cellWidth: 12 }));
+      expect(styles[5]).toEqual(jasmine.objectContaining({ halign: 'right' }));
+      expect(styles[14]).toEqual(jasmine.objectContaining({ halign: 'right' }));
+      expect(styles[15]).toEqual(jasmine.objectContaining({ cellWidth: 14 }));
+    });
+
+    it('large quality reports span multiple landscape pages with PASS/FAIL kept as visible text', () => {
+      const many = Array.from({ length: 30 }, (_, i) => makeQuality({ id: 'qt-q' + i }));
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'quality', format: 'pdf', qualityTests: many }));
+      expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+
+      const body = (svc as any).buildQualityBody(buildParams({
+        type: 'quality',
+        qualityTests: [
+          makeQuality(),
+          makeLegacyQuality()
+        ]
+      })) as string[][];
+      expect(body.length).toBe(4);
+      body.forEach(r => expect(r.length).toBe(16));
+      expect(body.some(r => r[15] === 'PASS')).toBeTrue();
+      expect(body.some(r => r[15] === 'FAIL')).toBeTrue();
+    });
+
+    it('quality summary metric lists are unchanged (Recorded / Assessed / Passed / Failed / Pass Rate)', () => {
+      const stats = (svc as any).qualityStats([makeQuality({
+        samples: [
+          makeSample({ sampleNumber: 1, compressionResult: 'PASS' }),
+          makeSample({ sampleNumber: 2, compressionResult: 'PASS' }),
+          makeSample({ sampleNumber: 3, compressionResult: 'CONFIGURATION_REQUIRED' })
+        ]
+      })]);
+      expect(stats).toEqual({ recorded: 3, assessed: 2, passed: 2, failed: 0, passRate: '100.0' });
+    });
+  });
 });
