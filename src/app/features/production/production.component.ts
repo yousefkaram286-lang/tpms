@@ -1064,14 +1064,30 @@ export class ProductionComponent implements OnInit {
       return;
     }
 
-    for (const item of formValue.items) {
+    // Historical-integrity guard (Index matches buildItemRecords() FIFO reuse of
+    // existing record ids). An UNCHANGED existing item may keep referencing a
+    // Product that has since been deactivated; NEW/CHANGED references must
+    // satisfy today's active master.
+    const existingItems = this.editingSessionId
+      ? this.history.filter(h => h.sessionId === this.editingSessionId)
+      : [];
+
+    for (let idx = 0; idx < formValue.items.length; idx++) {
+      const item = formValue.items[idx];
       if (!ProductionUtil.isValidPressCount(item.presses)) {
         this.saveError = 'Press count cannot be negative.';
         this.submissionGuard.release();
         return;
       }
       const product = this.productsMap.get(item.productId);
-      if (!product || !product.active) {
+      const referenceStatus = ProductionUtil.resolveProductReferenceStatus({
+        editing: !!this.editingSessionId,
+        existingProductId: existingItems[idx]?.productId,
+        nextProductId: item.productId,
+        productExists: !!product,
+        productActive: product?.active ?? false
+      });
+      if (referenceStatus === 'blocked' || !product) {
         this.saveError = 'Selected product is not valid or not active.';
         this.submissionGuard.release();
         return;

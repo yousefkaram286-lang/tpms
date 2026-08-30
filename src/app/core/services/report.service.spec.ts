@@ -13,6 +13,7 @@ import { Product } from '../models/product.model';
 import { Shift } from '../models/shift.model';
 import { Line } from '../models/line.model';
 import { Material } from '../models/material.model';
+import { UnitCost } from '../models/unit-cost.model';
 import { EfficiencyUtil } from '../utils/efficiency.util';
 import { QualityCalculationUtil } from '../utils/quality-calculation.util';
 import { CONFIGURATION_REQUIRED } from '../utils/material-conversion.util';
@@ -133,6 +134,7 @@ function buildParams(overrides: Partial<ReportParams> = {}): ReportParams {
     shifts: SHIFTS,
     lines: LINES,
     materialsMaster: MASTER_MATERIALS,
+    unitCostsMaster: [],
     ...overrides
   };
 }
@@ -282,13 +284,15 @@ describe('ReportService', () => {
       });
       const row = section(ws, 'LINE-LEVEL OPERATIONS')[1];
       expect(row[0]).toBe('Line 1 - Heavy');
-      expect(row[3]).toBe(10); // Presses
-      expect(row[4]).toBe(80); // Produced
-      expect(row[5]).toBe(500); // Released
-      expect(row[6]).toBe(20); // Mix Count
-      expect(row[7]).toBe(4200); // Cement kg
-      expect(row[8]).toBe(4.75); // Sand m³ = 7600 / 1600
-      expect(row[11]).toBe(30); // Downtime
+      expect(row[1]).toBe('Block 20'); // Pressed Product(s)
+      expect(row[2]).toBe('Block 15'); // Released Product(s)
+      expect(row[4]).toBe(10); // Presses
+      expect(row[5]).toBe(80); // Produced
+      expect(row[6]).toBe(500); // Released
+      expect(row[7]).toBe(20); // Mix Count
+      expect(row[8]).toBe(4200); // Cement kg
+      expect(row[9]).toBe(4.75); // Sand m³ = 7600 / 1600
+      expect(row[12]).toBe(30); // Downtime
     });
 
     it('09. multi-product lines show a full product breakdown', () => {
@@ -301,10 +305,29 @@ describe('ReportService', () => {
       const row = section(ws, 'LINE-LEVEL OPERATIONS')[1];
       expect(row[1]).toContain('Block 20');
       expect(row[1]).toContain('Block 15');
+      expect(row[2]).toBe('—'); // no releases → Released Product(s) empty
       const ops = (svc as any).buildLineOperations(buildParams({
         productions: [makeProduction({ productId: 'prd-a' }), makeProduction({ id: 'p2', productId: 'prd-b', presses: 20, produced: 160 })]
       }));
       expect(ops[0].products.map((pd: any) => pd.productName)).toEqual(['Block 15', 'Block 20']);
+    });
+
+    it('09b. pressed and released products are reported in separate columns', () => {
+      const ws = dailySheet({
+        productions: [makeProduction()],                                     // Block 20 pressed
+        releases: [makeRelease({ productId: 'prd-b', releasedQuantity: 500 })] // Block 15 released
+      });
+      const row = section(ws, 'LINE-LEVEL OPERATIONS')[1];
+      expect(row[1]).toBe('Block 20'); // Pressed Product(s)
+      expect(row[2]).toBe('Block 15'); // Released Product(s)
+      // a product pressed AND released the same line/day appears in both labels
+      const both = dailySheet({
+        productions: [makeProduction()],
+        releases: [makeRelease({ productId: 'prd-a', releasedQuantity: 700 })]
+      });
+      const rowBoth = section(both, 'LINE-LEVEL OPERATIONS')[1];
+      expect(rowBoth[1]).toBe('Block 20');
+      expect(rowBoth[2]).toBe('Block 20');
     });
 
     it('10. Production + Output comparison covers A+B, production-only and output-only cases', () => {
@@ -380,7 +403,7 @@ describe('ReportService', () => {
       expect(ops[0].overtimeHours).toBe(1);
       expect(ops[0].shiftsLabel).toBe('Day');
       const ws = dailySheet({ sessions: params.sessions });
-      expect(section(ws, 'LINE-LEVEL OPERATIONS')[1][2]).toBe('Day');
+      expect(section(ws, 'LINE-LEVEL OPERATIONS')[1][3]).toBe('Day');
     });
 
     it('16. local calendar dates are used verbatim — no UTC shift across a month boundary', () => {
@@ -452,11 +475,13 @@ describe('ReportService', () => {
         materials: [makeMaterial({ date: '2026-08-01' }), makeMaterial({ id: 'mat-2', date: '2026-08-02' })]
       });
       const row = section(ws, 'MONTHLY LINE SUMMARY')[1];
-      expect(row[3]).toBe(30); // presses
-      expect(row[4]).toBe(240); // produced
-      expect(row[5]).toBe(900); // released
-      expect(row[6]).toBe(40); // mix count
-      expect(row[7]).toBe(8400); // cement kg
+      expect(row[1]).toContain('Block 20'); // Pressed Product(s)
+      expect(row[2]).toContain('Block 20'); // Released Product(s)
+      expect(row[4]).toBe(30); // presses
+      expect(row[5]).toBe(240); // produced
+      expect(row[6]).toBe(900); // released
+      expect(row[7]).toBe(40); // mix count
+      expect(row[8]).toBe(8400); // cement kg
     });
 
     it('22. monthly Time Efficiency is the weighted ratio of total run / total available minutes', () => {
@@ -527,7 +552,7 @@ describe('ReportService', () => {
       expect(ops[0].overtimeHours).toBe(2);
       expect(ops[0].shiftsLabel).toBe('Day');
       const ws = monthlySheet(params.sessions ? { sessions: params.sessions } : {});
-      expect(section(ws, 'MONTHLY LINE SUMMARY')[1][2]).toBe('Day');
+      expect(section(ws, 'MONTHLY LINE SUMMARY')[1][3]).toBe('Day');
     });
 
     it('28. report rendering never shifts local dates across months (Aug 31 stays Aug 31)', () => {
@@ -797,7 +822,7 @@ describe('ReportService', () => {
     const EXP_HEADS = ['Date', 'Product', 'Line', 'Test Date', 'Sample',
       'Actual Height', 'Standard Height', 'Height Difference',
       'Actual Weight (kg)', 'Standard Weight (kg)', 'Weight Difference (kg)',
-      'Load (kN)', 'Area (m²)', 'Compression', 'Compression Standard', 'Result'];
+      'Load (kN)', 'Area (cm²)', 'Compression', 'Compression Standard', 'Result'];
 
     it('quality PDF opens in LANDSCAPE (297 × 210 mm)', () => {
       const doc = (svc as any).buildPdfDoc(buildParams({ type: 'quality', format: 'pdf', qualityTests: [makeQuality()] }));
@@ -843,7 +868,8 @@ describe('ReportService', () => {
           makeLegacyQuality()
         ]
       })) as string[][];
-      expect(body.length).toBe(4);
+      // makeQuality() → 3 sample rows + 1 inline AVERAGE row; legacy → 1 row
+      expect(body.length).toBe(5);
       body.forEach(r => expect(r.length).toBe(16));
       expect(body.some(r => r[15] === 'PASS')).toBeTrue();
       expect(body.some(r => r[15] === 'FAIL')).toBeTrue();
@@ -858,6 +884,341 @@ describe('ReportService', () => {
         ]
       })]);
       expect(stats).toEqual({ recorded: 3, assessed: 2, passed: 2, failed: 0, passRate: '100.0' });
+    });
+  });
+
+  // ═══════════ CORRECTIONS PASS (TIME / PROD / MATERIALS / QUALITY / COMPLETE) ═══════════
+
+  describe('CORRECTIONS PASS', () => {
+
+    const DEMO_MASTER: UnitCost[] = [
+      { id: 'cst-cem', materialId: 'mat-cement', unitCost: 0.05, unit: 'per kg', demo: true, createdAt: NOW }
+    ];
+
+    // ─── TIME (authoritative 390/day/line) ──────────────────────────────────
+
+    it('TIME-1. available time is 390 minutes per line per day (EfficiencyUtil authority)', () => {
+      const t = (svc as any).timeAggregate(buildParams({ sessions: [makeSession()] }));
+      expect(t.totalAvailableMinutes).toBe(390);
+      expect(t.totalDowntimeMinutes).toBe(30);
+      expect(t.totalActualRunMinutes).toBe(360);
+      expect(t.timeEfficiency).toBe((360 / 390 * 100).toFixed(1));
+    });
+
+    it('TIME-2. two sessions for the SAME line on the SAME day still yield 390 minutes (never multiplied)', () => {
+      const t = (svc as any).timeAggregate(buildParams({
+        sessions: [makeSession(), makeSession({ id: 'sess-2' })]
+      }));
+      expect(t.totalAvailableMinutes).toBe(390);
+    });
+
+    it('TIME-3. two LINES on one day yield 780 minutes (390 each)', () => {
+      const t = (svc as any).timeAggregate(buildParams({
+        sessions: [
+          makeSession(),
+          makeSession({ id: 'sess-2', lineId: 'lin-2', dailyLineTime: [{ lineId: 'lin-2', lineName: 'Line 2 - Standard', overtimeHours: 0, downtimeMinutes: 0, downtimeReason: '', notes: '' }] })
+        ]
+      }));
+      expect(t.totalAvailableMinutes).toBe(780);
+    });
+
+    it('TIME-4. overtime adds 60 minutes to a line\'s 390-minute base', () => {
+      const t = (svc as any).timeAggregate(buildParams({
+        sessions: [makeSession({ dailyLineTime: [{ lineId: 'lin-1', lineName: 'Line 1 - Heavy', overtimeHours: 1, downtimeMinutes: 0, downtimeReason: '', notes: '' }] })]
+      }));
+      expect(t.totalAvailableMinutes).toBe(450);
+      expect(t.totalOvertimeHours).toBe(1);
+    });
+
+    it('TIME-5. Case B: 1.5h OT + 30min DT → Available 480, Run 450, Efficiency 93.75%', () => {
+      const eff = EfficiencyUtil.calculateEfficiency(1.5, 30);
+      expect(eff.availableMinutes).toBe(480);
+      expect(eff.actualRunMinutes).toBe(450);
+      expect(eff.timeEfficiency).toBeCloseTo((450 / 480) * 100, 4);
+      const sessions = [makeSession({ dailyLineTime: [{ lineId: 'lin-1', lineName: 'Line 1 - Heavy', overtimeHours: 1.5, downtimeMinutes: 30, downtimeReason: '', notes: '' }] })];
+      const ws = (svc as any).buildExcelWorkbook(buildParams({ sessions })).Sheets['Daily Operational'] as XLSX.WorkSheet;
+      expect(kpi(ws, 'Time Efficiency (%)')).toBe('93.8%');
+      const ops = (svc as any).buildLineOperations(buildParams({ sessions }));
+      expect(ops[0].availableMinutes).toBe(480);
+      expect(ops[0].actualRunMinutes).toBe(450);
+      expect(ops[0].timeEfficiency).toBeCloseTo(93.75, 4);
+    });
+
+    it('TIME-6. multi-product Line/day counts the 390-min base once (never × products or sessions)', () => {
+      const ops = (svc as any).buildLineOperations(buildParams({
+        sessions: [
+          makeSession(),
+          makeSession({ id: 'sess-2', dailyLineTime: [{ lineId: 'lin-1', lineName: 'Line 1 - Heavy', overtimeHours: 0, downtimeMinutes: 0, downtimeReason: '', notes: '' }] })
+        ],
+        productions: [makeProduction(), makeProduction({ id: 'p2', productId: 'prd-b', presses: 20, produced: 160 })]
+      }));
+      expect(ops[0].availableMinutes).toBe(390);    // base counted once despite 2 sessions
+      expect(ops[0].actualRunMinutes).toBe(360);    // 390 − (30 + 0) downtime
+      expect(ops[0].timeEfficiency).toBeCloseTo((360 / 390) * 100, 4);
+    });
+
+    // ─── PRODUCTION (press-only 12-col + independent Released Output) ────────
+
+    it('PROD-5. production sheet uses 12 press-only columns including Notes — no Released Output', () => {
+      const wb = (svc as any).buildExcelWorkbook(buildParams({ type: 'production', productions: [makeProduction()], sessions: [makeSession()] }));
+      const ws = wb.Sheets['Production'] as XLSX.WorkSheet;
+      const rs = rowsOf(ws);
+      const header = rs.find(r => r[0] === 'Date' && r[1] === 'Line');
+      expect(header).toEqual(['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'Pieces/Press', 'Presses', 'Produced', 'Overtime (hrs)', 'Downtime (min)', 'Downtime Reason', 'Notes']);
+      expect(rs.some(r => r.includes('Released Output'))).toBeFalse();
+    });
+
+    it('PROD-6. complete workbook contains Executive Summary, Production, Materials and Quality sheets', () => {
+      const wb = (svc as any).buildExcelWorkbook(buildParams({ type: 'complete' }));
+      expect(wb.Sheets['Executive Summary']).toBeDefined();
+      expect(wb.Sheets['Production']).toBeDefined();
+      expect(wb.Sheets['Materials']).toBeDefined();
+      expect(wb.Sheets['Quality']).toBeDefined();
+    });
+
+    it('PROD-7. computeStats totalReleased sums Output Releases only (ignores production.releasedOutput)', () => {
+      const stats = (svc as any).computeStats(buildParams({
+        productions: [makeProduction({ releasedOutput: 50 })],
+        releases: [makeRelease({ releasedQuantity: 500 }), makeRelease({ id: 'rel-2', productId: undefined, dataSource: 'LEGACY_AMBIGUOUS_SESSION', releasedQuantity: 300 })]
+      }));
+      expect(stats.totalReleased).toBe(800);
+    });
+
+    it('PROD-8. production sheet KPIs expose Overtime / Downtime from the authoritative time aggregate', () => {
+      const ws = (svc as any).buildExcelWorkbook(buildParams({
+        type: 'production',
+        productions: [makeProduction()],
+        sessions: [makeSession()]
+      })).Sheets['Production'] as XLSX.WorkSheet;
+      expect(kpi(ws, 'Total Production')).toBe(80);
+      expect(kpi(ws, 'Total Presses')).toBe(10);
+      expect(kpi(ws, 'Total Overtime (hrs)')).toBe(0);
+      expect(kpi(ws, 'Total Downtime (min)')).toBe(30);
+    });
+
+    // ─── MATERIALS (by-line summary + demo exclusion) ────────────────────────
+
+    it('MAT-9. materials sheet leads with a MATERIALS BY LINE summary', () => {
+      const ws = (svc as any).buildExcelWorkbook(buildParams({ type: 'materials', materials: [makeMaterial()] })).Sheets['Materials'] as XLSX.WorkSheet;
+      const rows = section(ws, 'MATERIALS BY LINE').slice(1);
+      expect(rows[0][0]).toBe('Line 1 - Heavy');
+      expect(rows[0][1]).toBe(20);      // mix count
+      expect(rows[0][2]).toBe(4200);    // cement kg
+      expect(rows[0][3]).toBe(7600);    // sand kg
+      expect(Math.abs((rows[0][4] as number) - 4.75)).toBeLessThan(1e-6); // sand m³
+      expect(rows[0][5]).toBe(10300);   // aggregate kg
+      expect(Math.abs((rows[0][6] as number) - (10300 / 1400))).toBeLessThan(1e-6); // aggregate m³
+      expect(rows[0][7]).toBe(1900);    // water L
+    });
+
+    it('MAT-10. materials details rows carry the Line column', () => {
+      const body = (svc as any).buildMaterialsBody(buildParams({ materials: [makeMaterial()] })) as string[][];
+      expect(body[0][0]).toBe('2026-08-29');
+      expect(body[0][1]).toBe('Line 1 - Heavy');
+      expect(body[0][2]).toBe('Block 20');
+      expect(body[0][3]).toBe('20');
+    });
+
+    it('MAT-11. DEMO unit-costs render "—" and are excluded from the grand total (master config untouched)', () => {
+      const ws = (svc as any).buildExcelWorkbook(buildParams({
+        type: 'materials',
+        materials: [makeMaterial()],
+        unitCostsMaster: DEMO_MASTER
+      })).Sheets['Materials'] as XLSX.WorkSheet;
+      expect(kpi(ws, 'Grand Total Cost')).toBe(869 - 210); // cement demo → 659
+      const details = section(ws, 'MATERIALS DETAILS').slice(1);
+      const cement = details.find(r => r[4] === 'Cement');
+      expect(cement![9]).toBe('—');
+      expect(cement![10]).toBe('—');
+    });
+
+    it('MAT-12. buildMaterialsBody shows "—" for demo unit costs and totals', () => {
+      const body = (svc as any).buildMaterialsBody(buildParams({ materials: [makeMaterial()], unitCostsMaster: DEMO_MASTER })) as string[][];
+      const cement = body.find(r => r[4] === 'Cement');
+      expect(cement![9]).toBe('—');
+      expect(cement![10]).toBe('—');
+      const sand = body.find(r => r[4] === 'Sand');
+      expect(sand![9]).not.toBe('—');
+    });
+
+    it('MAT-13. line-level MATERIALS BY LINE sums are unaffected by demo flags (kg retained)', () => {
+      const line = (svc as any).buildLineMaterialRows(buildParams({ materials: [makeMaterial()], unitCostsMaster: DEMO_MASTER }));
+      expect(line[0].cementKg).toBe(4200);
+      expect(line[0].mixCount).toBe(20);
+    });
+
+    it('MAT-14. materials PDF + complete Excel expose the Total Released Output KPI', () => {
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'materials', format: 'pdf', materials: [makeMaterial()] }));
+      expect(doc.getNumberOfPages()).toBeGreaterThan(0);
+      const es = (svc as any).buildExcelWorkbook(buildParams({
+        type: 'complete',
+        releases: [makeRelease({ releasedQuantity: 800 })]
+      })).Sheets['Executive Summary'] as XLSX.WorkSheet;
+      expect(kpi(es, 'Total Released Output')).toBe(800);
+    });
+
+    it('MAT-15. missing per-mix standard (recipe not configured) → Theoretical "Not Configured", Variance "—"', () => {
+      const body = (svc as any).buildMaterialsBody(buildParams({ materials: [makeMaterial()] })) as string[][];
+      const cement = body.find(r => r[4] === 'Cement');
+      expect(cement![6]).toBe('Not Configured');
+      expect(cement![7]).toBe('4,200'); // actual kg retained
+      expect(cement![8]).toBe('—');
+      const ws = (svc as any).buildExcelWorkbook(buildParams({ type: 'materials', materials: [makeMaterial()] })).Sheets['Materials'] as XLSX.WorkSheet;
+      const details = section(ws, 'MATERIALS DETAILS').slice(1);
+      const dCement = details.find(r => r[4] === 'Cement');
+      expect(dCement![6]).toBe('Not Configured');
+      expect(dCement![7]).toBe(4200);
+      expect(dCement![8]).toBe('—');
+      // a configured standard renders real values instead
+      const configured = makeMaterial({
+        materials: [{
+          materialId: 'mat-cement', materialName: 'Cement', unit: 'kg',
+          perMixStandard: 200, perMixActual: 210, theoreticalQuantity: 4000,
+          actualQuantity: 4200, variance: 200, dimensionOk: true, unitCost: 0.05, totalCost: 210
+        }]
+      });
+      const configuredBody = (svc as any).buildMaterialsBody(buildParams({ materials: [configured] })) as string[][];
+      expect(configuredBody[0][6]).toBe('4,000');
+      expect(configuredBody[0][8]).toBe('200');
+    });
+
+    // ─── QUALITY (inline AVERAGE rows + cm² + Pending Configuration) ─────────
+
+    it('QUAL-15. buildQualityBody appends an inline AVERAGE row after a three-sample event', () => {
+      const body = (svc as any).buildQualityBody(buildParams({ qualityTests: [makeQuality()] })) as string[][];
+      expect(body.length).toBe(4); // 3 sample rows + 1 AVERAGE
+      const avg = body[3];
+      expect(avg[0]).toBe('AVERAGE');
+      expect(avg[4]).toBe('3 samples');
+      expect(avg[5]).toBe('200');      // avg height
+      expect(avg[11]).toBe('3.2');     // avg load
+      expect(avg[15]).toBe('—');       // never PASS/FAIL
+    });
+
+    it('QUAL-16. AVERAGE rows never carry PASS/FAIL verdicts', () => {
+      const body = (svc as any).buildQualityBody(buildParams({ qualityTests: [makeQuality()] })) as string[][];
+      const avg = body.find(r => r[0] === 'AVERAGE');
+      expect(avg).toBeDefined();
+      expect(avg![15]).toBe('—');
+      expect(['PASS', 'FAIL']).not.toContain(avg![15]);
+    });
+
+    it('QUAL-17. AVERAGE row is omitted when height, weight or load is missing/invalid', () => {
+      const body = (svc as any).buildQualityBody(buildParams({
+        qualityTests: [makeQuality({ samples: [makeSample({ sampleNumber: 1, load: 3.2 }), makeSample({ sampleNumber: 2, load: 3.2 }), makeSample({ sampleNumber: 3, load: undefined as unknown as number })] })]
+      })) as string[][];
+      expect(body.some(r => r[0] === 'AVERAGE')).toBeFalse();
+    });
+
+    it('QUAL-18. inline AVERAGE compression uses QualityCalculationUtil.averageCompression', () => {
+      const expected = QualityCalculationUtil.averageCompression([20, 24, 28]);
+      const body = (svc as any).buildQualityBody(buildParams({
+        qualityTests: [makeQuality({
+          samples: [
+            makeSample({ sampleNumber: 1, compression: 20 }),
+            makeSample({ sampleNumber: 2, compression: 24 }),
+            makeSample({ sampleNumber: 3, compression: 28 })
+          ]
+        })]
+      })) as string[][];
+      const avg = body.find(r => r[0] === 'AVERAGE');
+      expect(Number(avg![13])).toBeCloseTo(expected as number, 4);
+    });
+
+    it('QUAL-19. quality sheet contains inline AVERAGE rows and no separate three-sample averages section', () => {
+      const ws = (svc as any).buildExcelWorkbook(buildParams({ type: 'quality', qualityTests: [makeQuality()] })).Sheets['Quality'] as XLSX.WorkSheet;
+      const rs = rowsOf(ws);
+      expect(rs.some(r => r[0] === 'AVERAGE')).toBeTrue();
+      expect(rs.some(r => (r[0] as string) === 'QUALITY EVENT AVERAGES (THREE-SAMPLE)')).toBeFalse();
+    });
+
+    it('QUAL-20. quality sheet QUALITY SUMMARY exposes Samples Pending Configuration', () => {
+      const ws = (svc as any).buildExcelWorkbook(buildParams({ type: 'quality', qualityTests: [makeQuality()] })).Sheets['Quality'] as XLSX.WorkSheet;
+      const summaryHeader = rowsOf(ws).find(r => r.includes('Samples Pending Configuration'));
+      expect(summaryHeader).toEqual(['Samples Recorded', 'Samples Assessed', 'Samples Passed', 'Samples Failed', 'Samples Pending Configuration', 'Sample Pass Rate']);
+    });
+
+    it('QUAL-21. quality head uses Area (cm²)', () => {
+      const head = (svc as any).buildQualityHead() as string[][];
+      expect(head[0][12]).toBe('Area (cm²)');
+    });
+
+    it('QUAL-22. legacy single-measurement quality produces no AVERAGE row (samples < 3)', () => {
+      const body = (svc as any).buildQualityBody(buildParams({ qualityTests: [makeLegacyQuality()] })) as string[][];
+      expect(body.length).toBe(1);
+      expect(body.some(r => r[0] === 'AVERAGE')).toBeFalse();
+    });
+
+    // ─── COMPLETE (production/quality sections) ──────────────────────────────
+
+    it('COMPLETE-23. complete PDF builds with production, materials and quality sections', () => {
+      const doc = (svc as any).buildPdfDoc(buildParams({
+        type: 'complete', format: 'pdf',
+        productions: [makeProduction()],
+        sessions: [makeSession()],
+        materials: [makeMaterial()],
+        qualityTests: [makeQuality()],
+        releases: [makeRelease()]
+      }));
+      expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+    });
+
+    it('COMPLETE-24. complete production section is press-only with Notes and no inline Released column', () => {
+      const body = (svc as any).buildProductionBody(buildParams({ productions: [makeProduction()], sessions: [makeSession()] })) as string[][];
+      expect(body[0].length).toBe(12);
+      expect(body[0][11]).toBe('');
+      const completePdf = (svc as any).buildPdfDoc(buildParams({ type: 'complete', format: 'pdf', productions: [makeProduction()] }));
+      expect(completePdf.getNumberOfPages()).toBeGreaterThan(0);
+    });
+
+    it('COMPLETE-25. complete quality section is a concise Management Quality Summary (portrait, no 16-col repeat)', () => {
+      const params = buildParams({ qualityTests: [makeQuality()] });
+      const mgmt = (svc as any).buildQualityManagementRows(params);
+      expect(mgmt.length).toBe(1);
+      const r = mgmt[0];
+      expect(r.lineName).toBe('Line 1 - Heavy');
+      expect(r.productName).toBe('Block 20');
+      expect(r.recorded).toBe(3);
+      expect(r.assessed).toBe(3);
+      expect(r.passed).toBe(3);
+      expect(r.failed).toBe(0);
+      expect(r.passRate).toBe('100.0');
+      expect(r.avgHeight).toBe(200);
+      expect(r.avgWeight).toBe(100);
+      expect(r.avgLoad).toBe(3.2);
+      expect(r.avgCompression).toBe(16);
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'complete', format: 'pdf', qualityTests: [makeQuality()] }));
+      expect(doc.getNumberOfPages()).toBeGreaterThan(0);
+      expect(doc.internal.pageSize.getWidth()).toBeLessThan(doc.internal.pageSize.getHeight());
+      const qualityWs = (svc as any).buildExcelWorkbook(buildParams({ type: 'complete', qualityTests: [makeQuality()] })).Sheets['Quality'] as XLSX.WorkSheet;
+      const head = rowsOf(qualityWs).find(r => r.includes('Avg Actual Height'));
+      expect(head).toEqual(['Line', 'Product', 'Samples Recorded', 'Samples Assessed', 'Avg Actual Height', 'Avg Actual Weight', 'Avg Load', 'Avg Compression', 'Samples Passed', 'Samples Failed', 'Sample Pass Rate']);
+      expect(rowsOf(qualityWs).some(r => r[0] === 'QUALITY TEST RESULTS')).toBeFalse();
+    });
+
+    it('COMPLETE-27. complete Overall KPIs label press output for what it is — never "Production Efficiency"', () => {
+      const params = buildParams({ productions: [makeProduction()] });
+      const stats = (svc as any).computeStats(params);
+      const rows = (svc as any).buildOverallKpiRows(stats) as string[][];
+      const kpiLabels = rows.map(r => r[0]);
+      expect(kpiLabels).not.toContain('Production Efficiency');
+      expect(kpiLabels).toContain('Output per Press');
+      const doc = (svc as any).buildPdfDoc(buildParams({ type: 'complete', format: 'pdf', productions: [makeProduction()] }));
+      expect(doc.getNumberOfPages()).toBeGreaterThan(0);
+      expect(doc.internal.pageSize.getWidth()).toBeLessThan(doc.internal.pageSize.getHeight());
+    });
+
+    it('COMPLETE-26. complete executive summary aggregates Released Output + Time + Cost', () => {
+      const es = (svc as any).buildExcelWorkbook(buildParams({
+        type: 'complete',
+        productions: [makeProduction()],
+        releases: [makeRelease({ releasedQuantity: 500 })],
+        materials: [makeMaterial()],
+        sessions: [makeSession()]
+      })).Sheets['Executive Summary'] as XLSX.WorkSheet;
+      expect(kpi(es, 'Total Released Output')).toBe(500);
+      expect(kpi(es, 'Total Production')).toBe(80);
+      expect(kpi(es, 'Total Cost')).toBe(869);
     });
   });
 });

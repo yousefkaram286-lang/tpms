@@ -21,6 +21,36 @@ export class ProductionUtil {
       presses >= 0
     );
   }
+
+  /**
+   * Historical-integrity rule for Product references on Production save.
+   *
+   * CURRENT MASTER DATA controls NEW/CHANGED transactions; HISTORICAL
+   * SNAPSHOTS control EXISTING historical transactions:
+   *
+   * - CREATE, and any reference that is NEW or SWITCHED to a different
+   *   Product, MUST target a Product that exists and is ACTIVE.
+   * - An UNCHANGED existing item whose Product has since been deactivated
+   *   remains valid — Historical Product references are never forced to
+   *   satisfy today's active status.
+   * - A missing Product is ALWAYS blocked (a reference is never silently
+   *   re-pointed elsewhere).
+   */
+  static resolveProductReferenceStatus(input: {
+    editing: boolean;
+    existingProductId: string | undefined;
+    nextProductId: string;
+    productExists: boolean;
+    productActive: boolean;
+  }): 'ok' | 'blocked' {
+    if (!input.productExists) return 'blocked';
+    if (input.productActive) return 'ok';
+    const unchangedHistoricalReference =
+      input.editing &&
+      input.existingProductId !== undefined &&
+      input.existingProductId === input.nextProductId;
+    return unchangedHistoricalReference ? 'ok' : 'blocked';
+  }
 }
 
 export class SubmissionGuard {

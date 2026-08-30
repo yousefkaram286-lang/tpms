@@ -13,7 +13,7 @@ export const MOCK_USERS: User[] = [
   {
     id: 'usr-001',
     username: 'admin',
-    displayName:  'Hoka عمك ',
+    displayName: 'Yousef Karam',
     email: 'yousefkaram286@gmail.com',
     role: 'Admin',
     active: true,
@@ -22,7 +22,7 @@ export const MOCK_USERS: User[] = [
   {
     id: 'usr-002',
     username: 'user',
-    displayName: 'Hoka',
+    displayName: 'Yousef Karam',
     email: 'user@tpms.factory',
     role: 'User',
     active: true,

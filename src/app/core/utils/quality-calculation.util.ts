@@ -28,6 +28,49 @@ export interface QualityEvaluation {
  * No unit conversions are invented here — the caller (factory config / product
  * master) must keep Load, Area and Standard in consistent units.
  */
+/**
+ * Historical-integrity rule for the master-derived Quality snapshots.
+ *
+ * CURRENT MASTER DATA controls NEW transactions; HISTORICAL SNAPSHOTS control
+ * EXISTING historical transactions:
+ *
+ * - CREATE (not an edit) → the four snapshot values come from the CURRENT
+ *   Product Master of the selected product.
+ * - EDIT where the operator changed the Product → snapshots come from the
+ *   CURRENT master of the newly selected product. A changed Product is a new
+ *   transaction: old snapshots are never mixed with a different Product.
+ * - EDIT where the Product is UNCHANGED → the record's stored historical
+ *   snapshots are preserved verbatim (an unrelated field edit must not
+ *   silently re-interpret the record against today's master). A missing
+ *   stored snapshot falls back to the current master value rather than
+ *   inventing data the model never stored.
+ */
+export interface QualitySnapshotBasis {
+  productArea?: number;
+  compressionStandard?: number;
+  standardHeight?: number;
+  standardWeight?: number;
+}
+
+export interface QualitySnapshotResolution {
+  isEdit: boolean;
+  productChanged: boolean;
+  historical: QualitySnapshotBasis;
+  current: QualitySnapshotBasis;
+}
+
+export function resolveQualitySnapshotBasis(input: QualitySnapshotResolution): QualitySnapshotBasis {
+  if (input.isEdit && !input.productChanged) {
+    return {
+      productArea: input.historical.productArea ?? input.current.productArea,
+      compressionStandard: input.historical.compressionStandard ?? input.current.compressionStandard,
+      standardHeight: input.historical.standardHeight ?? input.current.standardHeight,
+      standardWeight: input.historical.standardWeight ?? input.current.standardWeight
+    };
+  }
+  return { ...input.current };
+}
+
 export class QualityCalculationUtil {
 
   /**

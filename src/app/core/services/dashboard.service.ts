@@ -7,6 +7,7 @@ import { ProductionSessionService } from './production-session.service';
 import { MaterialsService } from './materials.service';
 import { MaterialService } from './material.service';
 import { OutputReleaseService } from './output-release.service';
+import { UnitCostService } from './unit-cost.service';
 import { QualityService } from './quality.service';
 import { ProductService } from './product.service';
 import { ShiftService } from './shift.service';
@@ -24,6 +25,7 @@ import { Shift } from '../models/shift.model';
 import { Line } from '../models/line.model';
 import { OutputRelease } from '../models/output-release.model';
 import { Material } from '../models/material.model';
+import { UnitCost } from '../models/unit-cost.model';
 
 export type DatePreset = 'today' | 'last7' | 'last30' | 'thisMonth' | 'custom';
 
@@ -44,6 +46,7 @@ export interface DashboardData {
   shifts: Shift[];
   lines: Line[];
   materialsMaster: Material[];
+  unitCostsMaster: UnitCost[];
 }
 
 export interface DashboardStats {
@@ -154,6 +157,7 @@ export class DashboardService {
   private productService = inject(ProductService);
   private shiftService = inject(ShiftService);
   private lineService = inject(LineService);
+  private unitCostService = inject(UnitCostService);
 
   // ─── Date Range Helpers ──────────────────────────────────────────────────
 
@@ -237,7 +241,8 @@ export class DashboardService {
       products:    this.productService.getAll().pipe(catchError(() => of([] as Product[]))),
       shifts:      this.shiftService.getAll().pipe(catchError(() => of([] as Shift[]))),
       lines:       this.lineService.getAll().pipe(catchError(() => of([] as Line[]))),
-      materialsMaster: this.materialService.getAll().pipe(catchError(() => of([] as Material[])))
+      materialsMaster: this.materialService.getAll().pipe(catchError(() => of([] as Material[]))),
+      unitCostsMaster: this.unitCostService.getAll().pipe(catchError(() => of([] as UnitCost[])))
     });
   }
 

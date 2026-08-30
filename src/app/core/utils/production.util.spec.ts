@@ -89,3 +89,63 @@ describe('SubmissionGuard (duplicate submission protection)', () => {
     expect(guard.isActive).toBeFalse();
   });
 });
+
+// ═══════════ PROD HISTORICAL-INTEGRITY (inactive master must not block unchanged historical items) ═══════════
+
+describe('Production Product reference integrity (resolveProductReferenceStatus)', () => {
+
+  const resolve = (over: Partial<{
+    editing: boolean; existingProductId: string | undefined; nextProductId: string;
+    productExists: boolean; productActive: boolean;
+  }> = {}): 'ok' | 'blocked' =>
+    ProductionUtil.resolveProductReferenceStatus({
+      editing: over.editing ?? false,
+      existingProductId: over.existingProductId,
+      nextProductId: over.nextProductId ?? 'prd-A',
+      productExists: over.productExists ?? true,
+      productActive: over.productActive ?? true
+    });
+
+  it('PROD-HIST-01. editing only Notes on a session whose Product is now inactive → allowed', () => {
+    // Unchanged historical reference: existing item === next item, product now inactive.
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-A', productActive: false })).toBe('ok');
+  });
+
+  it('PROD-HIST-02. editing downtime/overtime on that same unchanged item → allowed', () => {
+    // Same per-row decision: the row still equals its historical reference.
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-A', productActive: false })).toBe('ok');
+  });
+
+  it('PROD-HIST-03. NEW Production using an inactive Product → blocked', () => {
+    expect(resolve({ editing: false, existingProductId: undefined, nextProductId: 'prd-A', productActive: false })).toBe('blocked');
+    // even on edit, an item with NO historical counterpart (a new row) is blocked
+    expect(resolve({ editing: true, existingProductId: undefined, nextProductId: 'prd-A', productActive: false })).toBe('blocked');
+  });
+
+  it('PROD-HIST-04. edit that ADDS inactive Product A as a new item → blocked', () => {
+    // The new row sits beyond the existing records (no historical counterpart at its index).
+    expect(resolve({ editing: true, existingProductId: undefined, nextProductId: 'prd-A', productActive: false })).toBe('blocked');
+  });
+
+  it('PROD-HIST-04b. edit that SWITCHES an existing item to another inactive Product → blocked', () => {
+    expect(resolve({ editing: true, existingProductId: 'prd-B', nextProductId: 'prd-A', productActive: false })).toBe('blocked');
+  });
+
+  it('PROD-HIST-05. historical record referencing inactive Product A remains valid when unchanged', () => {
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-A', productActive: false })).toBe('ok');
+    // active-master rows are trivially fine too
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-A', productActive: true })).toBe('ok');
+  });
+
+  it('PROD-HIST-06. OutputRelease is a completely separate store — reference resolution never concerns it', () => {
+    // The guard's only inputs are master existence/active + historical reference equality.
+    // (Persistence independence is verified in production.service.spec.)
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-A', productActive: false })).toBe('ok');
+    expect(resolve({ editing: false, existingProductId: undefined, nextProductId: 'prd-A', productActive: false })).toBe('blocked');
+  });
+
+  it('a missing Product master is ALWAYS blocked — references are never silently re-pointed', () => {
+    expect(resolve({ editing: true, existingProductId: 'prd-A', nextProductId: 'prd-MISSING', productExists: false, productActive: false })).toBe('blocked');
+    expect(resolve({ editing: false, existingProductId: undefined, nextProductId: 'prd-MISSING', productExists: false, productActive: false })).toBe('blocked');
+  });
+});

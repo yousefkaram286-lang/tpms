@@ -25,7 +25,7 @@ import { QualityTest, QualitySample } from '../../core/models/quality-test.model
 import { Product } from '../../core/models/product.model';
 import { Line } from '../../core/models/line.model';
 import { MasterDataUtil } from '../../core/utils/master-data.util';
-import { QualityCalculationUtil } from '../../core/utils/quality-calculation.util';
+import { QualityCalculationUtil, resolveQualitySnapshotBasis } from '../../core/utils/quality-calculation.util';
 import { SubmissionGuard } from '../../core/utils/production.util';
 import { forkJoin } from 'rxjs';
 
@@ -744,6 +744,8 @@ export class QualityComponent implements OnInit, OnDestroy {
   private lineService = inject(LineService);
   private destroy$ = new Subject<void>();
   private submissionGuard = new SubmissionGuard();
+  /** The historical record being edited. Drives snapshot preservation on save. */
+  private editingOriginal: QualityTest | null = null;
 
   qualityForm!: FormGroup;
   saving = false;
@@ -857,10 +859,28 @@ export class QualityComponent implements OnInit, OnDestroy {
 
   private refreshConfig(): void {
     const product = this.selectedProduct;
-    this.previewProductArea = MasterDataUtil.productAreaOf(product);
-    this.previewCompressionStandard = MasterDataUtil.compressionStandardOf(product);
-    this.previewStandardHeight = MasterDataUtil.standardHeightOf(product);
-    this.previewStandardWeight = MasterDataUtil.standardWeightOf(product);
+    const nextProductId = this.qualityForm.get('productId')?.value;
+    const original = this.editingOriginal;
+    const basis = resolveQualitySnapshotBasis({
+      isEdit: !!original,
+      productChanged: !!original && original.productId !== nextProductId,
+      historical: original ? {
+        productArea: original.productAreaSnapshot,
+        compressionStandard: original.compressionStandardSnapshot,
+        standardHeight: original.standardHeightSnapshot,
+        standardWeight: original.standardWeightSnapshot
+      } : {},
+      current: {
+        productArea: MasterDataUtil.productAreaOf(product),
+        compressionStandard: MasterDataUtil.compressionStandardOf(product),
+        standardHeight: MasterDataUtil.standardHeightOf(product),
+        standardWeight: MasterDataUtil.standardWeightOf(product)
+      }
+    });
+    this.previewProductArea = basis.productArea;
+    this.previewCompressionStandard = basis.compressionStandard;
+    this.previewStandardHeight = basis.standardHeight;
+    this.previewStandardWeight = basis.standardWeight;
 
     const lineId = this.qualityForm.get('lineId')?.value;
     const line = this.linesMap.get(lineId);
@@ -959,7 +979,7 @@ export class QualityComponent implements OnInit, OnDestroy {
       submissionId: this.editingId ? undefined : submissionId,
       date: this.formatDate(formValue.date),
       productId: formValue.productId,
-      productName: product!.name,
+      productName: product?.name ?? this.editingOriginal?.productName ?? 'Unknown Product',
       lineId: formValue.lineId,
       lineName: line?.name ?? '',
       testDate: this.formatDate(formValue.testDate),
@@ -1018,6 +1038,7 @@ export class QualityComponent implements OnInit, OnDestroy {
 
   editRecord(record: QualityTest): void {
     this.editingId = record.id;
+    this.editingOriginal = record;
     const product = this.activeProducts.find(p => p.id === record.productId);
     this.selectedProduct = product;
     this.qualityForm.patchValue({
@@ -1096,6 +1117,7 @@ export class QualityComponent implements OnInit, OnDestroy {
 
   clearForm(): void {
     this.editingId = null;
+    this.editingOriginal = null;
     this.pendingSubmissionId = null;
     this.selectedProduct = undefined;
     this.qualityForm.reset({

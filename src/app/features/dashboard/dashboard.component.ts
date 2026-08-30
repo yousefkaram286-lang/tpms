@@ -434,7 +434,8 @@ export class ReportDialogComponent {
       products: this.data.products,
       shifts: this.data.shifts,
       lines: this.data.lines,
-      materialsMaster: this.data.materialsMaster
+      materialsMaster: this.data.materialsMaster,
+      unitCostsMaster: this.data.unitCostsMaster
     });
     this.dialogRef.close();
   }
@@ -1402,7 +1403,7 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
   error = false;
 
   allData!: DashboardData;
-  filteredData: DashboardData = { productions: [], sessions: [], materials: [], qualityTests: [], releases: [], products: [], shifts: [], lines: [], materialsMaster: [] };
+  filteredData: DashboardData = { productions: [], sessions: [], materials: [], qualityTests: [], releases: [], products: [], shifts: [], lines: [], materialsMaster: [], unitCostsMaster: [] };
 
   stats: DashboardStats = { totalProduction: 0, totalMixes: 0, qualitySamples: 0, qualityPassed: 0, qualityFailed: 0, passRate: 0, totalCost: 0, timeEfficiency: 0 };
 

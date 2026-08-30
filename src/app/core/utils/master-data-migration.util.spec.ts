@@ -326,9 +326,11 @@ it('never mutates material records — materials are read-only inputs to the pla
     ];
     const materials = [material({ id: 'mat-005', name: 'Admixture', unit: 'kg', active: false })];
     const recipes = [recipe({ id: 'r-adm', productId: 'prd-001', items: [{ materialId: 'mat-005', quantity: 5 }] })];
+    // Pin the planning timestamp so the plan is fully deterministic (options.now is injected).
+    const pinned = { now: '2026-01-01T00:00:00.000Z' };
 
-    const planA = computeMasterDataMigration(products, materials, recipes);
-    const planB = computeMasterDataMigration(products, materials, recipes);
+    const planA = computeMasterDataMigration(products, materials, recipes, pinned);
+    const planB = computeMasterDataMigration(products, materials, recipes, pinned);
 
     expect(planA).toEqual(planB);
   });

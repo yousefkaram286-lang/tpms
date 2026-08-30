@@ -7,6 +7,7 @@ import { ProductionSessionService } from './production-session.service';
 import { MaterialsService } from './materials.service';
 import { MaterialService } from './material.service';
 import { OutputReleaseService } from './output-release.service';
+import { UnitCostService } from './unit-cost.service';
 import { QualityService } from './quality.service';
 import { ProductService } from './product.service';
 import { ShiftService } from './shift.service';
@@ -21,14 +22,15 @@ import { Product } from '../models/product.model';
 import { Shift } from '../models/shift.model';
 import { Line } from '../models/line.model';
 import { Material } from '../models/material.model';
+import { UnitCost } from '../models/unit-cost.model';
 import { EfficiencyUtil } from '../utils/efficiency.util';
 import { QualityCalculationUtil } from '../utils/quality-calculation.util';
 import { CONFIGURATION_REQUIRED } from '../utils/material-conversion.util';
 
 // ─── Seeds ────────────────────────────────────────────────────────────────────
 
-const NOW = '2026-08-29T08:00:00.000Z';
-const TODAY = '2026-08-29';
+const NOW = '2026-08-30T08:00:00.000Z';
+const TODAY = '2026-08-30';
 
 const PRODUCTS: Product[] = [
   { id: 'prd-a', name: 'Block 20', productArea: 0.2, standardStrength: 15, standardHeight: 200, standardWeight: 99, active: true, createdAt: NOW },
@@ -125,7 +127,14 @@ function baseData(): DashboardData {
     products: PRODUCTS,
     shifts: SHIFTS,
     lines: LINES,
-    materialsMaster: MASTER_MATERIALS
+    materialsMaster: MASTER_MATERIALS,
+    unitCostsMaster: []
+  };
+}
+
+function makeUnitCost(overrides: Partial<UnitCost> = {}): UnitCost {
+  return {
+    id: 'cst-1', materialId: 'mat-1', unitCost: 15, unit: 'per ton', demo: false, createdAt: NOW, ...overrides
   };
 }
 
@@ -152,7 +161,8 @@ describe('DashboardService', () => {
         { provide: QualityService, useValue: mockSvc('QualityService.getAll', []) },
         { provide: ProductService, useValue: mockSvc('ProductService.getAll', []) },
         { provide: ShiftService, useValue: mockSvc('ShiftService.getAll', []) },
-        { provide: LineService, useValue: mockSvc('LineService.getAll', []) }
+        { provide: LineService, useValue: mockSvc('LineService.getAll', []) },
+        { provide: UnitCostService, useValue: mockSvc('UnitCostService.getAll', []) }
       ]
     });
     svc = TestBed.inject(DashboardService);
@@ -161,21 +171,25 @@ describe('DashboardService', () => {
   // ─── Date handling ─────────────────────────────────────────────────────────
 
   it('regression 17: local calendar date grouping — no UTC shifting', () => {
+    const today = svc.localDateStr(new Date());
     const range = svc.buildDateRange('today');
-    expect(range.startDate).toBe(TODAY);
-    expect(range.endDate).toBe(TODAY);
+    expect(range.startDate).toBe(today);
+    expect(range.endDate).toBe(today);
 
     const data = baseData();
     data.productions = [
-      makeProduction({ date: TODAY }),
+      makeProduction({ date: today }),
       makeProduction({ id: 'prod-old', date: '2026-08-28' })
     ];
     const filtered = svc.filterData(data, range);
     expect(filtered.productions.length).toBe(1);
-    expect(filtered.productions[0].date).toBe(TODAY);
+    expect(filtered.productions[0].date).toBe(today);
 
-    const trend = svc.buildProductionTrend([makeProduction()], range);
-    const todayPoint = trend.find(t => t.label === 'Aug 29');
+    const trend = svc.buildProductionTrend([makeProduction({ date: today })], range);
+    const [y, m, d] = today.split('-').map(Number);
+    const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const todayLabel = `${monthNames[m - 1]} ${d}`;
+    const todayPoint = trend.find(t => t.label === todayLabel);
     expect(todayPoint?.value).toBe(80);
   });
 
@@ -292,7 +306,7 @@ describe('DashboardService', () => {
   it('regressions 11+12: three-sample Avg Compression uses sample values (never 0 from legacy fields)', () => {
     const qts = [makeQuality()];
     const trend = svc.buildQualityTrend(qts, todayRange());
-    const point = trend.find(t => t.label === 'Aug 29');
+    const point = trend.find(t => t.label === 'Aug 30');
     expect(point?.count).toBe(1);
     expect(point?.avgCompression).toBe(16); // (16+16+16)/3
   });
@@ -360,7 +374,7 @@ describe('DashboardService', () => {
     expect(stats.qualityFailed).toBe(1);
 
     const trend = svc.buildQualityTrend(qts, todayRange());
-    const point = trend.find(t => t.label === 'Aug 29');
+    const point = trend.find(t => t.label === 'Aug 30');
     expect(point?.avgCompression).toBe(15); // (16+14)/2
   });
 
@@ -465,6 +479,7 @@ describe('DashboardService', () => {
     spySvc(ProductService, PRODUCTS);
     spySvc(ShiftService, SHIFTS);
     spySvc(LineService, LINES);
+    spySvc(UnitCostService, [makeUnitCost()]);
 
     let data: DashboardData | undefined;
     svc.loadAll().subscribe(d => { data = d; });
@@ -472,5 +487,6 @@ describe('DashboardService', () => {
     expect(data!.releases.length).toBe(1);
     expect(data!.materialsMaster.length).toBe(3);
     expect(data!.productions.length).toBe(1);
+    expect(data!.unitCostsMaster.length).toBe(1);
   });
 });

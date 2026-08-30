@@ -1,4 +1,4 @@
-import { QualityCalculationUtil, CONFIGURATION_REQUIRED } from './quality-calculation.util';
+import { QualityCalculationUtil, CONFIGURATION_REQUIRED, resolveQualitySnapshotBasis, QualitySnapshotBasis } from './quality-calculation.util';
 import { Product } from '../models/product.model';
 
 const NOW = '2026-01-01T00:00:00.000Z';
@@ -165,5 +165,81 @@ describe('QualityCalculationUtil (Compression = Load ÷ Area)', () => {
   it('roundToDecimals removes floating-point display artifacts', () => {
     expect(QualityCalculationUtil.roundToDecimals(0.1 + 0.2, 2)).toBe(0.3);
     expect(QualityCalculationUtil.roundToDecimals(16.0000000004, 2)).toBe(16);
+  });
+});
+
+// ═══════════ QUAL HISTORICAL-INTEGRITY (CURRENT master → NEW, SNAPSHOTS → EXISTING) ═══════════
+
+describe('Quality snapshot historical integrity (resolveQualitySnapshotBasis)', () => {
+
+  // Record created EARLIER under the old master.
+  const HISTORICAL: QualitySnapshotBasis = {
+    productArea: 0.2, compressionStandard: 180, standardHeight: 200, standardWeight: 99
+  };
+  // Current (today's) master AFTER the admin changed the Product configuration.
+  const CURRENT: QualitySnapshotBasis = {
+    productArea: 0.25, compressionStandard: 190, standardHeight: 210, standardWeight: 110
+  };
+
+  const resolve = (over: Partial<{
+    isEdit: boolean; productChanged: boolean; historical: QualitySnapshotBasis; current: QualitySnapshotBasis;
+  }> = {}): QualitySnapshotBasis =>
+    resolveQualitySnapshotBasis({
+      isEdit: over.isEdit ?? false,
+      productChanged: over.productChanged ?? false,
+      historical: over.historical ?? {},
+      current: over.current ?? CURRENT
+    });
+
+  it('QUAL-HIST-01. Area snapshot A survives editing an unrelated field after master Area became B', () => {
+    const basis = resolve({ isEdit: true, productChanged: false, historical: HISTORICAL });
+    expect(basis.productArea).toBe(0.2);          // stored A — NOT today's 0.25
+  });
+
+  it('QUAL-HIST-02. Compression Standard snapshot 180 survives an unrelated edit after master became 190', () => {
+    const basis = resolve({ isEdit: true, productChanged: false, historical: HISTORICAL });
+    expect(basis.compressionStandard).toBe(180);   // stored 180 — NOT today's 190
+  });
+
+  it('QUAL-HIST-03. PASS/FAIL after edit keeps using the historical 180 (Load 37 ÷ 0.2 = 185 → PASS)', () => {
+    const basis = resolve({ isEdit: true, productChanged: false, historical: HISTORICAL });
+    const evaluation = QualityCalculationUtil.evaluateSample(37, basis.productArea, basis.compressionStandard);
+    expect(evaluation.compression).toBe(185);
+    expect(evaluation.compressionResult).toBe('PASS'); // 185 ≥ 180 (historical snapshot)
+    // Control: today's master (190) would FAIL the same historical measurement.
+    expect(QualityCalculationUtil.evaluate(185, CURRENT.compressionStandard)).toBe('FAIL');
+  });
+
+  it('QUAL-HIST-04. Standard Height/Weight snapshots remain historical after an unrelated edit', () => {
+    const basis = resolve({ isEdit: true, productChanged: false, historical: HISTORICAL });
+    expect(basis.standardHeight).toBe(200);
+    expect(basis.standardWeight).toBe(99);
+  });
+
+  it('QUAL-HIST-05. A NEW event created after the master change uses the NEW master values', () => {
+    const basis = resolve({ isEdit: false, historical: HISTORICAL });
+    expect(basis.productArea).toBe(0.25);
+    expect(basis.compressionStandard).toBe(190);
+    expect(basis.standardHeight).toBe(210);
+    expect(basis.standardWeight).toBe(110);
+  });
+
+  it('edit that CHANGES the Product takes snapshots from the newly selected Product master (no mixing)', () => {
+    const basis = resolve({ isEdit: true, productChanged: true, historical: HISTORICAL });
+    expect(basis.productArea).toBe(0.25);
+    expect(basis.compressionStandard).toBe(190);
+    expect(basis.standardHeight).toBe(210);
+    expect(basis.standardWeight).toBe(110);
+  });
+
+  it('edit of an unchanged Product falls back to current master only for a snapshot the record never stored', () => {
+    const basis = resolve({
+      isEdit: true, productChanged: false,
+      historical: { productArea: 0.2, compressionStandard: 180, standardHeight: undefined, standardWeight: undefined }
+    });
+    expect(basis.productArea).toBe(0.2);
+    expect(basis.compressionStandard).toBe(180);
+    expect(basis.standardHeight).toBe(210); // no stored snapshot → not invented → today's fallback
+    expect(basis.standardWeight).toBe(110);
   });
 });

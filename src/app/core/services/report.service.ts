@@ -13,6 +13,7 @@ import { Shift } from '../models/shift.model';
 import { Line } from '../models/line.model';
 import { Material } from '../models/material.model';
 import { OutputRelease } from '../models/output-release.model';
+import { UnitCost } from '../models/unit-cost.model';
 import { DateRange } from './dashboard.service';
 import { EfficiencyUtil } from '../utils/efficiency.util';
 import { MaterialConversionUtil, OK, CONFIGURATION_REQUIRED } from '../utils/material-conversion.util';
@@ -36,6 +37,12 @@ export interface ReportParams {
   lines: Line[];
   /** Material master — the ONLY source for kg → m³ report conversions. */
   materialsMaster: Material[];
+  /**
+   * Unit cost master — demo-priced (business-unverified) items are kept out of
+   * operational reports: their price cells render as '—' and their cost is
+   * excluded from every total. Config data is never modified.
+   */
+  unitCostsMaster?: UnitCost[];
 }
 
 /** One product aggregated within a line-level view of the daily/monthly report. */
@@ -52,6 +59,10 @@ export interface ReportLineOpsRow {
   lineName: string;
   products: ReportLineProductRow[];
   productLabel: string;
+  /** Products with produced > 0 (pressed) — kept separate from released. */
+  pressedProductsLabel: string;
+  /** Products with releasedOutput > 0 — kept separate from pressed. */
+  releasedProductsLabel: string;
   shiftsLabel: string;
   presses: number;
   produced: number;
@@ -139,6 +150,26 @@ export interface ReportOperationKpis {
   qualityRate: string;
 }
 
+/**
+ * One Line + Product row of the Complete report Management Quality Summary.
+ * Averages use only ACTUAL measurements; compression averages follow
+ * QualityCalculationUtil.averageCompression (all samples must be valid, else
+ * the value is undefined and renders as '—'). PASS/FAIL stay compression-only.
+ */
+export interface ReportQualityManagementRow {
+  lineName: string;
+  productName: string;
+  recorded: number;
+  assessed: number;
+  passed: number;
+  failed: number;
+  passRate: string;
+  avgHeight: number | undefined;
+  avgWeight: number | undefined;
+  avgLoad: number | undefined;
+  avgCompression: number | undefined;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ReportService {
 
@@ -202,7 +233,7 @@ export class ReportService {
       this.exAddExecutiveSummary(wb, p);
       this.exAddProductionSheet(wb, p);
       this.exAddMaterialsSheet(wb, p);
-      this.exAddQualitySheet(wb, p);
+      this.exAddQualityManagementSheet(wb, p);
     } else if (p.type === 'production') {
       this.exAddProductionSheet(wb, p);
     } else if (p.type === 'materials') {
@@ -396,6 +427,15 @@ export class ReportService {
     };
   }
 
+  private exAverageStyle(): Record<string, any> {
+    return {
+      font: { bold: true, italic: true, sz: 9, color: { rgb: this.EX_BRAND }, name: 'Calibri' },
+      fill: { patternType: 'solid', fgColor: { rgb: 'F5EFE2' } },
+      alignment: { vertical: 'center' },
+      border: { bottom: { style: 'hair', color: { rgb: this.EX_BORDER } } }
+    };
+  }
+
   // ─── Sheet Layout Helpers ─────────────────────────────────────────────────
 
   private exWriteReportHeader(ws: XLSX.WorkSheet, title: string, p: ReportParams, colCount: number): number {
@@ -569,8 +609,8 @@ export class ReportService {
     row++;
 
     row = this.exWriteKpiRow(ws,
-      ['Total Production', 'Total Presses', 'Total Products', 'Total Lines', 'Time Efficiency', 'Total Downtime'],
-      [stats.totalProduced, stats.totalPresses, this.countUnique(p.productions, 'productId'), this.countUnique(p.productions, 'lineId'), `${stats.timeEfficiency}%`, stats.totalDowntime],
+      ['Total Production', 'Total Presses', 'Total Products', 'Total Lines', 'Total Released Output', 'Total Overtime', 'Total Downtime', 'Time Efficiency'],
+      [stats.totalProduced, stats.totalPresses, this.countUnique(p.productions, 'productId'), this.countUnique(p.productions, 'lineId'), stats.totalReleased, `${stats.totalOvertime}h`, `${stats.totalDowntime}m`, `${stats.timeEfficiency}%`],
       row
     );
     row = this.exWriteKpiRow(ws,
@@ -651,7 +691,7 @@ export class ReportService {
     this.exWriteTableHeader(ws, ['Material', 'Unit', 'Theoretical', 'Actual', 'Variance', 'Total Cost'], row - 1);
     row++;
     matAgg.forEach(m => {
-      this.exWriteTableRow(ws, [m.material, m.unit, m.theoreticalQuantity, m.actualQuantity, m.variance, m.totalCost], row - 1, new Set([2, 3, 4]), undefined, new Set([5]));
+      this.exWriteTableRow(ws, [m.material, m.unit, m.standardOk ? m.theoreticalQuantity : 'Not Configured', m.actualQuantity, m.standardOk ? m.variance : '—', m.totalCost], row - 1, new Set([2, 3, 4]), undefined, new Set([5]));
       row++;
     });
 
@@ -669,21 +709,25 @@ export class ReportService {
     }
   }
 
-  private buildMaterialAggregates(p: ReportParams): { material: string; unit: string; theoreticalQuantity: number; actualQuantity: number; variance: number; totalCost: number }[] {
-    const map = new Map<string, { material: string; unit: string; theoreticalQuantity: number; actualQuantity: number; variance: number; totalCost: number }>();
+  private buildMaterialAggregates(p: ReportParams): { material: string; unit: string; theoreticalQuantity: number; actualQuantity: number; variance: number; totalCost: number; standardOk: boolean }[] {
+    const map = new Map<string, { material: string; unit: string; theoreticalQuantity: number; actualQuantity: number; variance: number; totalCost: number; standardOk: boolean }>();
     p.materials.forEach(rec => {
       (rec.materials || []).forEach(item => {
+        const eff = this.effectiveItemCost(p, item);
+        const itemStandardOk = this.materialStandardConfigured(item.perMixStandard);
         const existing = map.get(item.materialName);
         if (existing) {
           existing.theoreticalQuantity += item.theoreticalQuantity || 0;
           existing.actualQuantity += item.actualQuantity || 0;
           existing.variance += item.variance || 0;
-          existing.totalCost += item.totalCost || 0;
+          existing.totalCost += eff.totalCost ?? 0;
+          existing.standardOk = existing.standardOk && itemStandardOk;
         } else {
           map.set(item.materialName, {
             material: item.materialName, unit: item.unit,
             theoreticalQuantity: item.theoreticalQuantity || 0, actualQuantity: item.actualQuantity || 0,
-            variance: item.variance || 0, totalCost: item.totalCost || 0
+            variance: item.variance || 0, totalCost: eff.totalCost ?? 0,
+            standardOk: itemStandardOk
           });
         }
       });
@@ -698,27 +742,23 @@ export class ReportService {
     const shiftMap = this.buildMap(p.shifts);
     const lineMap = this.buildMap(p.lines);
     const sessionMap = this.buildSessionMap(p.sessions);
-    const COLS = 13;
+    const COLS = 12;
 
     const ws = XLSX.utils.aoa_to_sheet([]);
     let row = this.exWriteReportHeader(ws, 'Production Report', p, COLS);
     row++;
 
-    // KPIs
-    let totalPresses = 0, totalProduced = 0, totalReleased = 0, totalOvertime = 0, totalDowntime = 0;
+    // KPIs — press-side only; time from the authoritative 390-min/day/line rule.
+    let totalPresses = 0, totalProduced = 0;
     p.productions.forEach(prod => {
-      const session = this.findSession(prod, sessionMap);
-      const lineEntry = session?.dailyLineTime?.find(d => d.lineId === prod.lineId);
       totalPresses += prod.presses || 0;
       totalProduced += prod.produced || 0;
-      totalReleased += prod.releasedOutput || 0;
-      totalOvertime += lineEntry?.overtimeHours || 0;
-      totalDowntime += lineEntry?.downtimeMinutes || 0;
     });
+    const time = this.timeAggregate(p);
 
     row = this.exWriteKpiRow(ws,
       ['Total Production', 'Total Presses', 'Total Products', 'Total Lines', 'Total Overtime (hrs)', 'Total Downtime (min)'],
-      [totalProduced, totalPresses, this.countUnique(p.productions, 'productId'), this.countUnique(p.productions, 'lineId'), totalOvertime, totalDowntime],
+      [totalProduced, totalPresses, this.countUnique(p.productions, 'productId'), this.countUnique(p.productions, 'lineId'), time.totalOvertimeHours, time.totalDowntimeMinutes],
       row
     );
     row++;
@@ -730,12 +770,12 @@ export class ReportService {
     ws['!merges'] = (ws['!merges'] || []).concat([{ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: COLS - 1 } }]);
     row++;
 
-    const headers = ['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'Pieces/Press', 'Presses', 'Produced', 'Released Output', 'Overtime (hrs)', 'Downtime (min)', 'Downtime Reason', 'Notes'];
+    const headers = ['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'Pieces/Press', 'Presses', 'Produced', 'Overtime (hrs)', 'Downtime (min)', 'Downtime Reason', 'Notes'];
     this.exWriteTableHeader(ws, headers, row - 1);
     const tableStartRow = row;
     row++;
 
-    const numCols = new Set([5, 6, 7, 8, 9, 10]);
+    const numCols = new Set([5, 6, 7, 8, 9]);
     p.productions.forEach(prod => {
       const session = this.findSession(prod, sessionMap);
       const lineEntry = session?.dailyLineTime?.find(d => d.lineId === prod.lineId);
@@ -748,7 +788,6 @@ export class ReportService {
         prod.piecesPerPress ?? 0,
         prod.presses ?? 0,
         prod.produced ?? 0,
-        prod.releasedOutput ?? 0,
         lineEntry?.overtimeHours ?? 0,
         lineEntry?.downtimeMinutes ?? 0,
         lineEntry?.downtimeReason ?? '',
@@ -761,15 +800,14 @@ export class ReportService {
     if (p.productions.length > 0) {
       this.exWriteTotalsRow(ws, [
         'TOTAL', '', '', '', '', '',
-        totalPresses, totalProduced, totalReleased,
-        totalOvertime, totalDowntime, '', ''
+        totalPresses, totalProduced, time.totalOvertimeHours, time.totalDowntimeMinutes, '', ''
       ], row - 1, numCols);
       row++;
     } else {
       row = this.exWriteNoData(ws, row, COLS);
     }
 
-    this.exFinalizeSheet(ws, [12, 14, 18, 12, 14, 12, 10, 10, 16, 14, 14, 20, 25], 7, {
+    this.exFinalizeSheet(ws, [12, 14, 18, 12, 14, 12, 10, 10, 14, 14, 20, 25], 7, {
       s: { r: tableStartRow - 1, c: 0 },
       e: { r: row - 2, c: COLS - 1 }
     });
@@ -781,7 +819,8 @@ export class ReportService {
 
   private exAddMaterialsSheet(wb: XLSX.WorkBook, p: ReportParams): void {
     const productMap = this.buildMap(p.products);
-    const COLS = 10;
+    const lineMap = this.buildMap(p.lines);
+    const COLS = 11;
 
     const ws = XLSX.utils.aoa_to_sheet([]);
     let row = this.exWriteReportHeader(ws, 'Materials Report', p, COLS);
@@ -790,7 +829,7 @@ export class ReportService {
     let grandTotalCost = 0;
     let totalMixes = 0;
     p.materials.forEach(m => {
-      grandTotalCost += m.totalCost || 0;
+      grandTotalCost += this.effectiveRecordCost(p, m);
       totalMixes += m.mixCount || 0;
     });
 
@@ -801,34 +840,57 @@ export class ReportService {
     );
     row++;
 
+    // ── Materials by Line (primary view) ──
+    row = this.exWriteSectionTitle(ws, 'MATERIALS BY LINE', row, COLS);
+    this.exWriteTableHeader(ws, ['Line', 'Mix Count', 'Cement (kg)', 'Sand (kg)', 'Sand (m³)', 'Aggregate (kg)', 'Aggregate (m³)', 'Water (L)'], row - 1);
+    row++;
+    const lineSummary = this.buildLineMaterialRows(p);
+    lineSummary.forEach(l => {
+      this.exWriteTableRow(ws, [
+        l.lineName, l.mixCount, l.cementKg, l.sandKg, l.sandM3, l.aggregateKg, l.aggregateM3, l.waterL
+      ], row - 1, new Set([1, 2, 3, 5, 7]));
+      row++;
+    });
+    if (lineSummary.length === 0) {
+      row = this.exWriteNoData(ws, row, COLS);
+    }
+    row++;
+
     const secRef = `A${row}`;
     ws[secRef] = { v: 'MATERIALS DETAILS', t: 's' };
     this.exStyle(ws, secRef, this.exSectionTitleStyle());
     ws['!merges'] = (ws['!merges'] || []).concat([{ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: COLS - 1 } }]);
     row++;
 
-    const headers = ['Date', 'Product', 'Mix Count', 'Material', 'Unit', 'Theoretical Qty', 'Actual Qty', 'Variance', 'Unit Cost', 'Total Cost'];
+    const headers = ['Date', 'Line', 'Product', 'Mix Count', 'Material', 'Unit', 'Theoretical Qty', 'Actual Qty', 'Variance', 'Unit Cost', 'Total Cost'];
     this.exWriteTableHeader(ws, headers, row - 1);
     const tableStartRow = row;
     row++;
 
-    const numCols = new Set([2, 5, 6, 7]);
-    const currencyCols = new Set([8, 9]);
+    const numCols = new Set([3, 6, 7, 8]);
+    const currencyCols = new Set([9, 10]);
 
     p.materials.forEach(rec => {
       const product = rec.productId ? (productMap.get(rec.productId) ?? rec.productId) : '—';
+      const lineName = lineMap.get(rec.lineId) ?? `Line ${rec.lineId.substring(0, 8)}`;
       if (rec.materials?.length) {
         rec.materials.forEach(item => {
+          const eff = this.effectiveItemCost(p, item);
+          const standardOk = this.materialStandardConfigured(item.perMixStandard);
           this.exWriteTableRow(ws, [
-            rec.date, product, rec.mixCount, item.materialName, item.unit,
-            item.theoreticalQuantity ?? 0, item.actualQuantity ?? 0,
-            item.variance ?? 0, item.unitCost ?? 0, item.totalCost ?? 0
+            rec.date, lineName, product, rec.mixCount, item.materialName, item.unit,
+            standardOk ? (item.theoreticalQuantity ?? 0) : 'Not Configured',
+            item.actualQuantity ?? 0,
+            standardOk ? (item.variance ?? 0) : '—',
+            eff.unitCost === null ? '—' : eff.unitCost ?? 0,
+            eff.totalCost === null ? '—' : eff.totalCost ?? 0
           ], row - 1, numCols, undefined, currencyCols);
           row++;
         });
       } else {
+        const cost = rec.totalCost ?? 0;
         this.exWriteTableRow(ws, [
-          rec.date, product, rec.mixCount, '–', '–', 0, 0, 0, 0, rec.totalCost ?? 0
+          rec.date, lineName, product, rec.mixCount, '–', '–', 0, 0, 0, cost, cost
         ], row - 1, numCols, undefined, currencyCols);
         row++;
       }
@@ -836,14 +898,14 @@ export class ReportService {
 
     if (p.materials.length > 0) {
       this.exWriteTotalsRow(ws, [
-        'TOTAL', '', '', '', '', '', '', '', 'TOTAL COST', grandTotalCost
-      ], row - 1, new Set([9]));
+        'TOTAL', '', '', '', '', '', '', '', '', 'TOTAL COST', grandTotalCost
+      ], row - 1, new Set([10]));
       row++;
     } else {
       row = this.exWriteNoData(ws, row, COLS);
     }
 
-    this.exFinalizeSheet(ws, [12, 18, 11, 16, 8, 15, 12, 10, 11, 12], 7, {
+    this.exFinalizeSheet(ws, [12, 18, 18, 11, 16, 8, 15, 12, 10, 11, 12], 7, {
       s: { r: tableStartRow - 1, c: 0 },
       e: { r: row - 2, c: COLS - 1 }
     });
@@ -859,14 +921,6 @@ export class ReportService {
 
     const stats = this.qualityStats(p.qualityTests);
 
-    // Expand each test event into one row per sample (legacy single-measurement
-    // records produce one row).
-    const expanded: { q: QualityTest; sample: QualitySample | null }[] = [];
-    p.qualityTests.forEach(q => {
-      const samples = (q.samples && q.samples.length > 0) ? q.samples : [null];
-      samples.forEach(s => expanded.push({ q, sample: s }));
-    });
-
     const ws = XLSX.utils.aoa_to_sheet([]);
     let row = this.exWriteReportHeader(ws, sheetTitle, p, COLS);
     row++;
@@ -880,38 +934,22 @@ export class ReportService {
 
     row = this.exWriteSectionTitle(ws, 'QUALITY TEST RESULTS', row, COLS);
 
-    const headers = ['Date', 'Product', 'Line', 'Test Date', 'Sample', 'Act Ht', 'Std Ht', 'Ht Diff', 'Act Wt (kg)', 'Std Wt (kg)', 'Wt Diff (kg)', 'Load (kN)', 'Area (m²)', 'Compression', 'Comp Std', 'Result'];
+    const headers = ['Date', 'Product', 'Line', 'Test Date', 'Sample', 'Act Ht', 'Std Ht', 'Ht Diff', 'Act Wt (kg)', 'Std Wt (kg)', 'Wt Diff (kg)', 'Load (kN)', 'Area (cm²)', 'Compression', 'Comp Std', 'Result'];
     this.exWriteTableHeader(ws, headers, row - 1);
     const tableStartRow = row;
     row++;
+    let detailRows = 0;
 
-    expanded.forEach(e => {
-      const q = e.q;
-      const s = e.sample;
-      const lineName = q.lineName ?? lineMap.get(q.lineId ?? '') ?? 'Not specified';
-      const values: (string | number)[] = [
-        q.date, q.productName ?? '', lineName, q.testDate,
-        s ? `Sample ${s.sampleNumber}` : '—',
-        s ? s.actualHeight : '',
-        s ? (q.standardHeightSnapshot ?? '') : '',
-        s ? (s.heightDifference ?? '') : '',
-        s ? s.actualWeight : '',
-        s ? (q.standardWeightSnapshot ?? '') : '',
-        s ? (s.weightDifference ?? '') : '',
-        s ? s.load : (q.load ?? q.strength ?? 0),
-        q.productAreaSnapshot ?? 0,
-        s ? s.compression : (q.compression ?? q.strength ?? 0),
-        q.compressionStandardSnapshot ?? q.standardStrength ?? 0,
-        s ? s.compressionResult : (q.result ?? '')
-      ];
-
-      const alt = (row - 1) % 2 === 0;
+    const writeDetailRow = (values: (string | number)[], average: boolean) => {
+      const alt = (row - 1) % 2 === 0 || average;
       values.forEach((val, i) => {
         const ref = XLSX.utils.encode_cell({ r: row - 1, c: i });
-        const isNum = typeof val === 'number';
+        const isNum = !average && typeof val === 'number';
         ws[ref] = { v: val, t: isNum ? 'n' : 's' };
 
-        if (i === 15) {
+        if (average) {
+          this.exStyle(ws, ref, this.exAverageStyle());
+        } else if (i === 15) {
           if (val === 'PASS') {
             this.exStyle(ws, ref, this.exPassStyle());
           } else if (val === 'CONFIGURATION_REQUIRED') {
@@ -930,30 +968,37 @@ export class ReportService {
       ws['!rows'] = ws['!rows'] || [];
       ws['!rows'][row - 1] = { hpt: 18 };
       row++;
+      detailRows++;
+    };
+
+    p.qualityTests.forEach(q => {
+      const lineName = q.lineName ?? lineMap.get(q.lineId ?? '') ?? 'Not specified';
+      const samples = (q.samples && q.samples.length > 0) ? q.samples : [null];
+      samples.forEach(s => {
+        writeDetailRow([
+          q.date, q.productName ?? '', lineName, q.testDate,
+          s ? `Sample ${s.sampleNumber}` : '—',
+          s ? s.actualHeight : '',
+          s ? (q.standardHeightSnapshot ?? '') : '',
+          s ? (s.heightDifference ?? '') : '',
+          s ? s.actualWeight : '',
+          s ? (q.standardWeightSnapshot ?? '') : '',
+          s ? (s.weightDifference ?? '') : '',
+          s ? s.load : (q.load ?? q.strength ?? 0),
+          q.productAreaSnapshot ?? 0,
+          s ? s.compression : (q.compression ?? q.strength ?? 0),
+          q.compressionStandardSnapshot ?? q.standardStrength ?? 0,
+          s ? s.compressionResult : (q.result ?? '')
+        ], false);
+      });
+      const avg = this.qualityAverageRow(q, lineName);
+      if (avg) {
+        writeDetailRow(avg, true);
+      }
     });
 
-    if (expanded.length === 0) {
+    if (detailRows === 0) {
       row = this.exWriteNoData(ws, row, COLS);
-    }
-
-    // Quality Event Averages — three-sample events only; all values must be valid.
-    const averages = this.buildQualityEventRows(p.qualityTests, lineMap);
-    if (averages.length > 0) {
-      row++;
-      row = this.exWriteSectionTitle(ws, 'QUALITY EVENT AVERAGES (THREE-SAMPLE)', row, COLS);
-      this.exWriteTableHeader(ws, ['Test Date', 'Product', 'Line', 'Avg Height', 'Avg Weight (kg)', 'Avg Load', 'Avg Compression', '', '', '', '', '', '', '', '', ''], row - 1);
-      row++;
-      averages.forEach(avg => {
-        this.exWriteTableRow(ws, [
-          avg.date, avg.product, avg.line,
-          avg.avgHeight == null ? '–' : avg.avgHeight,
-          avg.avgWeight == null ? '–' : avg.avgWeight,
-          avg.avgLoad == null ? '–' : avg.avgLoad,
-          avg.avgCompression == null ? CONFIGURATION_REQUIRED : avg.avgCompression
-        ], row - 1, new Set([3, 4, 5]), undefined, undefined);
-        row++;
-      });
-      row++;
     }
 
     row = this.exWriteSectionTitle(ws, 'QUALITY SUMMARY', row, COLS);
@@ -965,38 +1010,55 @@ export class ReportService {
 
     this.exFinalizeSheet(ws, [12, 18, 14, 12, 10, 10, 10, 10, 10, 10, 10, 10, 10, 12, 9, 10], 15, {
       s: { r: tableStartRow - 1, c: 0 },
-      e: { r: tableStartRow + expanded.length - 1, c: COLS - 1 }
+      e: { r: tableStartRow + detailRows - 1, c: COLS - 1 }
     });
 
     XLSX.utils.book_append_sheet(wb, ws, sheetTitle === 'Daily Quality Detail' ? 'Daily Quality Detail' : 'Quality');
   }
 
-  private buildQualityEventRows(
-    tests: QualityTest[],
-    lineMap: Map<string, string>
-  ): { date: string; product: string; line: string; avgHeight: number | null; avgWeight: number | null; avgLoad: number | null; avgCompression: number | null }[] {
-    const rows: { date: string; product: string; line: string; avgHeight: number | null; avgWeight: number | null; avgLoad: number | null; avgCompression: number | null }[] = [];
-    tests.forEach(q => {
-      const samples = (q.samples || []).filter(s => !!s);
-      if (samples.length < 3) return;
-      const lineName = q.lineName ?? lineMap.get(q.lineId ?? '') ?? 'Not specified';
-      const allValid = (pick: (s: QualitySample) => number | undefined): number | null => {
-        if (!samples.every(s => typeof pick(s) === 'number' && Number.isFinite(pick(s)))) {
-          return null;
-        }
-        return QualityCalculationUtil.average(samples.map(s => (pick(s) as number))) ?? null;
-      };
-      rows.push({
-        date: q.date,
-        product: q.productName ?? '',
-        line: lineName,
-        avgHeight: allValid(s => s.actualHeight),
-        avgWeight: allValid(s => s.actualWeight),
-        avgLoad: allValid(s => s.load),
-        avgCompression: QualityCalculationUtil.averageCompression(samples.map(s => s.compression)) ?? null
-      });
+  /**
+   * Complete report Quality sheet — a concise Management Quality Summary instead
+   * of the detailed 16-col table (which stays with the dedicated Quality report).
+   * One row per Line + Product: Recorded/Assessed/Passed/Failed + ACTUAL-value
+   * averages + pass rate. Pass/fail remain compression-only.
+   */
+  private exAddQualityManagementSheet(wb: XLSX.WorkBook, p: ReportParams): void {
+    const COLS = 11;
+    const stats = this.qualityStats(p.qualityTests);
+    const rows = this.buildQualityManagementRows(p);
+
+    const ws = XLSX.utils.aoa_to_sheet([]);
+    let row = this.exWriteReportHeader(ws, 'Quality Report', p, COLS);
+    row++;
+
+    row = this.exWriteKpiRow(ws,
+      ['Samples Recorded', 'Samples Assessed', 'Samples Passed', 'Samples Failed', 'Sample Pass Rate', '', '', '', '', '', ''],
+      [stats.recorded, stats.assessed, stats.passed, stats.failed, `${stats.passRate}%`, '', '', '', '', '', ''],
+      row
+    );
+    row++;
+
+    row = this.exWriteSectionTitle(ws, 'QUALITY MANAGEMENT SUMMARY', row, COLS);
+    this.exWriteTableHeader(ws, ['Line', 'Product', 'Samples Recorded', 'Samples Assessed', 'Avg Actual Height', 'Avg Actual Weight', 'Avg Load', 'Avg Compression', 'Samples Passed', 'Samples Failed', 'Sample Pass Rate'], row - 1);
+    row++;
+    const tableStartRow = row;
+    rows.forEach(r => {
+      this.exWriteTableRow(ws, [
+        r.lineName, r.productName, r.recorded, r.assessed,
+        r.avgHeight ?? '—', r.avgWeight ?? '—', r.avgLoad ?? '—', r.avgCompression ?? '—',
+        r.passed, r.failed, `${r.passRate}%`
+      ], row - 1, new Set([2, 3, 8, 9]));
+      row++;
     });
-    return rows;
+    if (rows.length === 0) {
+      row = this.exWriteNoData(ws, row, COLS);
+    }
+
+    this.exFinalizeSheet(ws, [18, 18, 15, 15, 13, 13, 12, 14, 14, 14, 14], 7, {
+      s: { r: tableStartRow - 1, c: 0 },
+      e: { r: Math.max(tableStartRow, row - 2), c: COLS - 1 }
+    });
+    XLSX.utils.book_append_sheet(wb, ws, 'Quality');
   }
 
   // ─── Daily / Monthly Operational Report Builder Helpers ─────────────────────
@@ -1016,14 +1078,7 @@ export class ReportService {
     const waterL = this.materialKgByName(p, 'Water');
 
     let downtime = 0;
-    const lineEntries: { overtimeHours?: number; downtimeMinutes?: number }[] = [];
-    p.sessions.forEach(s => {
-      (s.dailyLineTime || []).forEach(d => {
-        downtime += d.downtimeMinutes || 0;
-        lineEntries.push(d);
-      });
-    });
-    const timeEfficiency = EfficiencyUtil.calculateAggregateEfficiency(lineEntries).timeEfficiency;
+    const time = this.timeAggregate(p);
     const q = this.qualityStats(p.qualityTests);
 
     return {
@@ -1031,7 +1086,7 @@ export class ReportService {
       sandM3: this.cubicDisplay(sandKg, this.conversionFactorByName('Sand', p.materialsMaster)),
       aggregateKg,
       aggregateM3: this.cubicDisplay(aggregateKg, this.conversionFactorByName('Aggregate', p.materialsMaster)),
-      waterL, downtime, timeEfficiency,
+      waterL, downtime: time.totalDowntimeMinutes, timeEfficiency: Number(time.timeEfficiency),
       qualityRecorded: q.recorded,
       qualityAssessed: q.assessed,
       qualityPassed: q.passed,
@@ -1065,6 +1120,119 @@ export class ReportService {
       });
     });
     return total;
+  }
+
+  /**
+   * True when the stored per-mix standard quantity is a positive configured
+   * value. A missing/zero standard means the recipe was NOT configured at entry
+   * time — the report must then show 'Not Configured' for Theoretical and '—'
+   * for Variance, never 0 or Actual − 0.
+   */
+  private materialStandardConfigured(perMixStandard: number | undefined): boolean {
+    return typeof perMixStandard === 'number' && Number.isFinite(perMixStandard) && perMixStandard > 0;
+  }
+
+  // ─── Authoritative time & cost helpers ────────────────────────────────────
+
+  /**
+   * AUTHORITATIVE time aggregation. The base available window is 390 minutes per
+   * Line per DAY plus overtime*60 — it is NEVER multiplied by the number of
+   * products, sessions, records or lines. Entries are grouped by date|lineId so
+   * several production rows or sessions for one Line on the same day still yield
+   * exactly one 390-minute day per Line.
+   */
+  private timeAggregate(p: ReportParams): {
+    totalAvailableMinutes: number;
+    totalActualRunMinutes: number;
+    totalDowntimeMinutes: number;
+    totalOvertimeHours: number;
+    timeEfficiency: string;
+  } {
+    const byDay = new Map<string, { overtimeHours: number; downtimeMinutes: number }>();
+    p.sessions.forEach(s => {
+      (s.dailyLineTime || []).forEach(d => {
+        const key = `${s.date}_${d.lineId}`;
+        const acc = byDay.get(key) ?? { overtimeHours: 0, downtimeMinutes: 0 };
+        acc.overtimeHours += d.overtimeHours || 0;
+        acc.downtimeMinutes += d.downtimeMinutes || 0;
+        byDay.set(key, acc);
+      });
+    });
+
+    let available = 0, run = 0, downtime = 0, overtime = 0;
+    byDay.forEach(day => {
+      const eff = EfficiencyUtil.calculateEfficiency(day.overtimeHours, day.downtimeMinutes);
+      available += eff.availableMinutes;
+      run += eff.actualRunMinutes;
+      downtime += day.downtimeMinutes;
+      overtime += day.overtimeHours;
+    });
+    const timeEfficiency = available > 0 ? ((run / available) * 100).toFixed(1) : '0.0';
+    return {
+      totalAvailableMinutes: available,
+      totalActualRunMinutes: run,
+      totalDowntimeMinutes: downtime,
+      totalOvertimeHours: overtime,
+      timeEfficiency
+    };
+  }
+
+  /** Same authoritative rule scoped to one Line (used for per-line rows). */
+  private lineTimeAggregate(p: ReportParams, lineId: string): {
+    availableMinutes: number;
+    actualRunMinutes: number;
+    timeEfficiency: number;
+  } {
+    const byDay = new Map<string, { overtimeHours: number; downtimeMinutes: number }>();
+    p.sessions.forEach(s => {
+      (s.dailyLineTime || []).forEach(d => {
+        if (d.lineId !== lineId) return;
+        const key = `${s.date}_${d.lineId}`;
+        const acc = byDay.get(key) ?? { overtimeHours: 0, downtimeMinutes: 0 };
+        acc.overtimeHours += d.overtimeHours || 0;
+        acc.downtimeMinutes += d.downtimeMinutes || 0;
+        byDay.set(key, acc);
+      });
+    });
+
+    let available = 0, run = 0;
+    byDay.forEach(day => {
+      const eff = EfficiencyUtil.calculateEfficiency(day.overtimeHours, day.downtimeMinutes);
+      available += eff.availableMinutes;
+      run += eff.actualRunMinutes;
+    });
+    return {
+      availableMinutes: available,
+      actualRunMinutes: run,
+      timeEfficiency: available > 0 ? (run / available) * 100 : 0
+    };
+  }
+
+  /**
+   * Demo (business-unverified) unit-costs never appear in operational reports.
+   * Their price cells render as '—' and their cost is excluded from every total;
+   * the master config itself is never touched.
+   */
+  private isDemoCost(p: ReportParams, materialId?: string): boolean {
+    if (!materialId) return false;
+    return (p.unitCostsMaster ?? []).some(c => c.materialId === materialId && c.demo === true);
+  }
+
+  /** Effective item cost; null when the item's unit cost is demo/unverified. */
+  private effectiveItemCost(p: ReportParams, item: { materialId?: string; unitCost?: number; totalCost?: number }):
+    { unitCost: number | null; totalCost: number | null } {
+    if (this.isDemoCost(p, item.materialId)) {
+      return { unitCost: null, totalCost: null };
+    }
+    return { unitCost: item.unitCost ?? 0, totalCost: item.totalCost ?? 0 };
+  }
+
+  /** Effective record cost: item totals minus demo-priced items (legacy non-itemized cost kept). */
+  private effectiveRecordCost(p: ReportParams, rec: MaterialRecord): number {
+    if ((rec.materials || []).length > 0) {
+      return (rec.materials || []).reduce((s, it) => s + (this.effectiveItemCost(p, it).totalCost ?? 0), 0);
+    }
+    return rec.totalCost || 0;
   }
 
   /**
@@ -1152,7 +1320,6 @@ export class ReportService {
     const sessionMap = this.buildSessionMap(p.sessions);
 
     const rows = new Map<string, ReportLineOpsRow>();
-    const effEntries = new Map<string, { overtimeHours?: number; downtimeMinutes?: number }[]>();
     const shiftIds = new Map<string, Set<string>>();
 
     const rowOf = (lineId: string, fallbackName?: string): ReportLineOpsRow => {
@@ -1161,7 +1328,7 @@ export class ReportService {
         row = {
           lineId,
           lineName: lineNameMap.get(lineId) ?? fallbackName ?? `Line ${lineId.substring(0, 8)}`,
-          products: [], productLabel: '', shiftsLabel: '',
+          products: [], productLabel: '', pressedProductsLabel: '', releasedProductsLabel: '', shiftsLabel: '',
           presses: 0, produced: 0, releasedOutput: 0, mixCount: 0,
           cementKg: 0, sandKg: 0, sandM3: 0, aggregateKg: 0, aggregateM3: 0, waterL: 0,
           downtimeMinutes: 0, overtimeHours: 0,
@@ -1169,7 +1336,6 @@ export class ReportService {
           samples: 0, passed: 0, failed: 0
         };
         rows.set(lineId, row);
-        effEntries.set(lineId, []);
         shiftIds.set(lineId, new Set<string>());
       }
       return row;
@@ -1242,20 +1408,23 @@ export class ReportService {
         row.downtimeMinutes += d.downtimeMinutes || 0;
         row.overtimeHours += d.overtimeHours || 0;
         if (s.shiftId) shiftIds.get(row.lineId)!.add(s.shiftId);
-        effEntries.get(row.lineId)!.push({ overtimeHours: d.overtimeHours, downtimeMinutes: d.downtimeMinutes });
       });
     });
 
     const result = Array.from(rows.values());
     result.forEach(row => {
-      const eff = EfficiencyUtil.calculateAggregateEfficiency(effEntries.get(row.lineId) ?? []);
-      row.availableMinutes = eff.totalAvailableMinutes;
-      row.actualRunMinutes = eff.totalActualRunMinutes;
+      const eff = this.lineTimeAggregate(p, row.lineId);
+      row.availableMinutes = eff.availableMinutes;
+      row.actualRunMinutes = eff.actualRunMinutes;
       row.timeEfficiency = eff.timeEfficiency;
       row.sandM3 = this.cubicDisplay(row.sandKg, this.conversionFactorByName('Sand', p.materialsMaster));
       row.aggregateM3 = this.cubicDisplay(row.aggregateKg, this.conversionFactorByName('Aggregate', p.materialsMaster));
       row.products.sort((a, b) => (b.produced + b.releasedOutput) - (a.produced + a.releasedOutput));
+      const pressed = row.products.filter(pd => (pd.produced || 0) > 0);
+      const released = row.products.filter(pd => (pd.releasedOutput || 0) > 0);
       row.productLabel = row.products.map(pd => pd.productName).join(', ') || '—';
+      row.pressedProductsLabel = pressed.length > 0 ? pressed.map(pd => pd.productName).join(', ') : '—';
+      row.releasedProductsLabel = released.length > 0 ? released.map(pd => pd.productName).join(', ') : '—';
       row.shiftsLabel = Array.from(shiftIds.get(row.lineId) ?? [])
         .map(id => shiftMap.get(id) ?? id)
         .filter(Boolean)
@@ -1320,7 +1489,7 @@ export class ReportService {
   // ─── Daily Operational Sheet ────────────────────────────────────────────────
 
   private exAddDailySheet(wb: XLSX.WorkBook, p: ReportParams): void {
-    const COLS = 18;
+    const COLS = 19;
     const kpis = this.buildOperationKpis(p);
     const breakdown = this.buildProductBreakdown(p);
     const prodOutput = this.buildProductionOutput(p);
@@ -1368,16 +1537,16 @@ export class ReportService {
     row++;
 
     row = this.exWriteSectionTitle(ws, 'LINE-LEVEL OPERATIONS', row, COLS);
-    this.exWriteTableHeader(ws, ['Line', 'Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix Count', 'Cement (kg)', 'Sand (m³)', 'Aggregate (m³)', 'Water (L)', 'Downtime (min)', 'Available (min)', 'Actual Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed'], row - 1);
+    this.exWriteTableHeader(ws, ['Line', 'Pressed Product(s)', 'Released Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix Count', 'Cement (kg)', 'Sand (m³)', 'Aggregate (m³)', 'Water (L)', 'Downtime (min)', 'Available (min)', 'Actual Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed'], row - 1);
     row++;
     lines.forEach(line => {
       this.exWriteTableRow(ws, [
-        line.lineName, line.productLabel, line.shiftsLabel,
+        line.lineName, line.pressedProductsLabel, line.releasedProductsLabel, line.shiftsLabel,
         line.presses, line.produced, line.releasedOutput, line.mixCount,
         line.cementKg, line.sandM3, line.aggregateM3, line.waterL,
         line.downtimeMinutes, line.availableMinutes, line.actualRunMinutes,
         `${line.timeEfficiency.toFixed(1)}%`, line.samples, line.passed, line.failed
-      ], row - 1, new Set([3, 4, 5, 6, 7, 10, 11, 12, 13, 15, 16, 17]));
+      ], row - 1, new Set([4, 5, 6, 7, 8, 11, 12, 13, 14, 16, 17, 18]));
       row++;
     });
     if (lines.length === 0) {
@@ -1396,14 +1565,14 @@ export class ReportService {
       row = this.exWriteNoData(ws, row, COLS);
     }
 
-    this.exFinalizeSheet(ws, [13, 20, 12, 10, 10, 10, 10, 11, 11, 12, 11, 14, 14, 14, 11, 9, 9, 9], 7);
+    this.exFinalizeSheet(ws, [13, 20, 20, 12, 10, 10, 10, 10, 11, 11, 12, 11, 14, 14, 14, 11, 9, 9, 9], 7);
     XLSX.utils.book_append_sheet(wb, ws, 'Daily Operational');
   }
 
   // ─── Monthly Operational Sheet ──────────────────────────────────────────────
 
   private exAddMonthlySheet(wb: XLSX.WorkBook, p: ReportParams): void {
-    const COLS = 18;
+    const COLS = 19;
     const kpis = this.buildOperationKpis(p);
     const breakdown = this.buildProductBreakdown(p);
     const lines = this.buildLineOperations(p);
@@ -1440,16 +1609,16 @@ export class ReportService {
     row++;
 
     row = this.exWriteSectionTitle(ws, 'MONTHLY LINE SUMMARY', row, COLS);
-    this.exWriteTableHeader(ws, ['Line', 'Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix Count', 'Cement (kg)', 'Sand (m³)', 'Aggregate (m³)', 'Water (L)', 'Downtime (min)', 'Available (min)', 'Actual Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed'], row - 1);
+    this.exWriteTableHeader(ws, ['Line', 'Pressed Product(s)', 'Released Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix Count', 'Cement (kg)', 'Sand (m³)', 'Aggregate (m³)', 'Water (L)', 'Downtime (min)', 'Available (min)', 'Actual Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed'], row - 1);
     row++;
     lines.forEach(line => {
       this.exWriteTableRow(ws, [
-        line.lineName, line.productLabel, line.shiftsLabel,
+        line.lineName, line.pressedProductsLabel, line.releasedProductsLabel, line.shiftsLabel,
         line.presses, line.produced, line.releasedOutput, line.mixCount,
         line.cementKg, line.sandM3, line.aggregateM3, line.waterL,
         line.downtimeMinutes, line.availableMinutes, line.actualRunMinutes,
         `${line.timeEfficiency.toFixed(1)}%`, line.samples, line.passed, line.failed
-      ], row - 1, new Set([3, 4, 5, 6, 7, 10, 11, 12, 13, 15, 16, 17]));
+      ], row - 1, new Set([4, 5, 6, 7, 8, 11, 12, 13, 14, 16, 17, 18]));
       row++;
     });
     if (lines.length === 0) {
@@ -1474,7 +1643,7 @@ export class ReportService {
     row++;
     this.exWriteTableRow(ws, [q.recorded, q.assessed, q.passed, q.failed, q.recorded - q.assessed, `${q.passRate}%`], row - 1, new Set([0, 1, 2, 3]));
 
-    this.exFinalizeSheet(ws, [13, 20, 12, 10, 10, 10, 10, 11, 11, 12, 11, 14, 14, 14, 11, 9, 9, 9], 7);
+    this.exFinalizeSheet(ws, [13, 20, 20, 12, 10, 10, 10, 10, 11, 11, 12, 11, 14, 14, 14, 11, 9, 9, 9], 7);
     XLSX.utils.book_append_sheet(wb, ws, 'Monthly Operational');
   }
 
@@ -1677,7 +1846,7 @@ export class ReportService {
     return [['Date', 'Product', 'Line', 'Test Date', 'Sample',
       'Actual Height', 'Standard Height', 'Height Difference',
       'Actual Weight (kg)', 'Standard Weight (kg)', 'Weight Difference (kg)',
-      'Load (kN)', 'Area (m²)', 'Compression', 'Compression Standard', 'Result']];
+      'Load (kN)', 'Area (cm²)', 'Compression', 'Compression Standard', 'Result']];
   }
 
   /**
@@ -1782,7 +1951,7 @@ export class ReportService {
       y = this.drawNoData(doc, y);
     } else {
       y = this.drawSectionTitle(doc, 'Production Details', y);
-      const head = [['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'PP', 'Press', 'Produced', 'Released', 'OT(h)', 'DT(m)', 'DT Reason']];
+      const head = [['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'PP', 'Press', 'Produced', 'OT(h)', 'DT(m)', 'DT Reason', 'Notes']];
       const body = this.buildProductionBody(p);
       y = this.drawTable(doc, head, body, y);
 
@@ -1792,7 +1961,6 @@ export class ReportService {
       y = this.drawTable(doc, [['Metric', 'Value']], [
         ['Total Presses', this.fmtNum(stats.totalPresses)],
         ['Total Produced', this.fmtNum(stats.totalProduced)],
-        ['Total Released Output', this.fmtNum(stats.totalReleased)],
         ['Total Overtime', `${stats.totalOvertime} hrs`],
         ['Total Downtime', `${stats.totalDowntime} min`]
       ], y);
@@ -1817,10 +1985,10 @@ export class ReportService {
         String(prod.piecesPerPress ?? ''),
         String(prod.presses ?? ''),
         String(prod.produced ?? 0),
-        String(prod.releasedOutput ?? ''),
         lineEntry ? String(lineEntry.overtimeHours || 0) : '',
         lineEntry ? String(lineEntry.downtimeMinutes || 0) : '',
-        lineEntry?.downtimeReason ?? ''
+        lineEntry?.downtimeReason ?? '',
+        session?.notes ?? ''
       ];
     });
   }
@@ -1834,9 +2002,10 @@ export class ReportService {
     let y = this.drawMetadata(doc, p, 'Materials', 40);
 
     const totalMixes = p.materials.reduce((s, m) => s + (m.mixCount || 0), 0);
-    const totalCost = p.materials.reduce((s, m) => s + (m.totalCost || 0), 0);
+    const totalCost = p.materials.reduce((s, m) => s + this.effectiveRecordCost(p, m), 0);
     const materialTypes = new Set<string>();
     p.materials.forEach(m => m.materials?.forEach(mi => materialTypes.add(mi.materialName)));
+    const lineSummary = this.buildLineMaterialRows(p);
 
     y = this.drawSummaryCards(doc, [
       { label: 'Total Mixes', value: this.fmtNum(totalMixes), color: this.BRAND_DARK },
@@ -1848,8 +2017,18 @@ export class ReportService {
     if (p.materials.length === 0) {
       y = this.drawNoData(doc, y);
     } else {
+      y = this.drawSectionTitle(doc, 'Materials by Line', y);
+      y = this.drawTable(doc, [['Line', 'Mixes', 'Cement (kg)', 'Sand (kg)', 'Sand (m³)', 'Agg. (kg)', 'Agg. (m³)', 'Water (L)']],
+        lineSummary.map(l => [
+          l.lineName, this.fmtNum(l.mixCount), this.fmtNum(l.cementKg),
+          this.fmtNum(l.sandKg), this.fmtM3(l.sandM3),
+          this.fmtNum(l.aggregateKg), this.fmtM3(l.aggregateM3), this.fmtNum(l.waterL)
+        ]), y);
+
+      y += 3;
+      y = this.checkPageBreak(doc, y, 16, p);
       y = this.drawSectionTitle(doc, 'Materials Details', y);
-      const head = [['Date', 'Product', 'Mixes', 'Material', 'Unit', 'Theoretical', 'Actual', 'Variance', 'Unit Cost', 'Total Cost']];
+      const head = [['Date', 'Line', 'Product', 'Mixes', 'Material', 'Unit', 'Theoretical', 'Actual', 'Variance', 'Unit Cost', 'Total Cost']];
       const body = this.buildMaterialsBody(p);
       y = this.drawTable(doc, head, body, y);
 
@@ -1866,20 +2045,32 @@ export class ReportService {
 
   private buildMaterialsBody(p: ReportParams): string[][] {
     const productMap = this.buildMap(p.products);
+    const lineMap = this.buildMap(p.lines);
     const rows: string[][] = [];
 
     p.materials.forEach(rec => {
       const product = rec.productId ? (productMap.get(rec.productId) ?? rec.productId) : '—';
+      const lineName = lineMap.get(rec.lineId) ?? `Line ${rec.lineId.substring(0, 8)}`;
       if (rec.materials?.length) {
         rec.materials.forEach(item => {
+          const eff = this.effectiveItemCost(p, item);
+          const standardOk = this.materialStandardConfigured(item.perMixStandard);
           rows.push([
-            rec.date, product, String(rec.mixCount), item.materialName, item.unit,
-            this.fmtNum(item.theoreticalQuantity), this.fmtNum(item.actualQuantity),
-            this.fmtNum(item.variance), this.fmtCurrency(item.unitCost), this.fmtCurrency(item.totalCost)
+            rec.date, lineName, product, String(rec.mixCount), item.materialName, item.unit,
+            standardOk ? this.fmtNum(item.theoreticalQuantity) : 'Not Configured',
+            this.fmtNum(item.actualQuantity),
+            standardOk ? this.fmtNum(item.variance) : '—',
+            eff.unitCost === null ? '—' : this.fmtCurrency(eff.unitCost),
+            eff.totalCost === null ? '—' : this.fmtCurrency(eff.totalCost)
           ]);
         });
       } else {
-        rows.push([rec.date, product, String(rec.mixCount), '–', '–', '–', '–', '–', '–', this.fmtCurrency(rec.totalCost)]);
+        const cost = rec.totalCost || 0;
+        rows.push([
+          rec.date, lineName, product, String(rec.mixCount), '–', '–', '–', '–', '–',
+          cost ? this.fmtCurrency(cost) : '—',
+          cost ? this.fmtCurrency(cost) : '—'
+        ]);
       }
     });
 
@@ -1914,13 +2105,10 @@ export class ReportService {
       y += 3;
       y = this.checkPageBreak(doc, y, 24, p);
       y = this.drawSectionTitle(doc, 'Quality Summary', y);
-      y = this.drawTable(doc, [['Metric', 'Value']], [
-        ['Samples Recorded', String(stats.recorded)],
-        ['Samples Assessed', String(stats.assessed)],
-        ['Samples Passed', String(stats.passed)],
-        ['Samples Failed', String(stats.failed)],
-        ['Sample Pass Rate', `${stats.passRate}%`]
-      ], y);
+      y = this.drawQualityMetricsTable(doc, {
+        recorded: stats.recorded, assessed: stats.assessed,
+        passed: stats.passed, failed: stats.failed, passRate: stats.passRate
+      }, y);
     }
   }
 
@@ -1956,6 +2144,76 @@ export class ReportService {
     return { recorded, assessed, passed, failed, passRate };
   }
 
+  /**
+   * Management Quality Summary rows for the Complete report: one row per
+   * Line + Product across the range. Recorded / Assessed / Passed / Failed use
+   * the SAME explicit denominators as qualityStats; averages are computed from
+   * ACTUAL measurements only (QualityCalculationUtil). Compression averages
+   * require a valid stored Compression on every sample (all-or-nothing), so a
+   * missing Area / config shows '—' — never a fabricated number. PASS/FAIL are
+   * compression-only; CONFIGURATION_REQUIRED is never treated as failed.
+   */
+  private buildQualityManagementRows(p: ReportParams): ReportQualityManagementRow[] {
+    const lineMap = this.buildMap(p.lines);
+    interface Acc {
+      lineName: string;
+      productName: string;
+      recorded: number;
+      assessed: number;
+      passed: number;
+      failed: number;
+      heights: number[];
+      weights: number[];
+      loads: number[];
+      compressions: number[];
+    }
+    const map = new Map<string, Acc>();
+    const keyOf = (q: QualityTest): string => `${q.lineId ?? ''}|${q.productId ?? q.productName ?? ''}`;
+
+    p.qualityTests.forEach(q => {
+      const key = keyOf(q);
+      const acc = map.get(key) ?? {
+        lineName: q.lineName ?? lineMap.get(q.lineId ?? '') ?? 'Not specified',
+        productName: q.productName ?? 'Unattributed',
+        recorded: 0, assessed: 0, passed: 0, failed: 0,
+        heights: [], weights: [], loads: [], compressions: []
+      };
+      const samples = (q.samples || []).filter(s => !!s);
+      if (samples.length > 0) {
+        acc.recorded += samples.length;
+        samples.forEach(s => {
+          if (s.compressionResult === 'PASS')      { acc.assessed++; acc.passed++; }
+          else if (s.compressionResult === 'FAIL') { acc.assessed++; acc.failed++; }
+          if (Number.isFinite(s.actualHeight)) acc.heights.push(s.actualHeight);
+          if (Number.isFinite(s.actualWeight)) acc.weights.push(s.actualWeight);
+          if (Number.isFinite(s.load)) acc.loads.push(s.load);
+          if (Number.isFinite(s.compression)) acc.compressions.push(s.compression);
+        });
+      } else {
+        acc.recorded += 1;
+        if (q.result === 'PASS')      { acc.assessed++; acc.passed++; }
+        else if (q.result === 'FAIL') { acc.assessed++; acc.failed++; }
+      }
+      map.set(key, acc);
+    });
+
+    return Array.from(map.values())
+      .map(acc => ({
+        lineName: acc.lineName,
+        productName: acc.productName,
+        recorded: acc.recorded,
+        assessed: acc.assessed,
+        passed: acc.passed,
+        failed: acc.failed,
+        passRate: acc.assessed > 0 ? ((acc.passed / acc.assessed) * 100).toFixed(1) : '0.0',
+        avgHeight: QualityCalculationUtil.average(acc.heights),
+        avgWeight: QualityCalculationUtil.average(acc.weights),
+        avgLoad: QualityCalculationUtil.average(acc.loads),
+        avgCompression: QualityCalculationUtil.averageCompression(acc.compressions)
+      }))
+      .sort((a, b) => a.lineName.localeCompare(b.lineName) || a.productName.localeCompare(b.productName));
+  }
+
   private buildQualityBody(p: ReportParams): string[][] {
     const lineMap = this.buildMap(p.lines);
     const rows: string[][] = [];
@@ -1984,9 +2242,42 @@ export class ReportService {
              : (q.result === 'PASS' ? 'PASS' : q.result === 'FAIL' ? 'FAIL' : (q.result || '–'))
         ]);
       });
+      const avg = this.qualityAverageRow(q, lineName);
+      if (avg) rows.push(avg);
     });
 
     return rows;
+  }
+
+  /**
+   * Inline AVERAGE row for a three-sample event — averages the ACTUAL
+   * height / weight / load / compression of the stored samples. AVERAGE rows
+   * never carry PASS / FAIL verdicts (Result is blank) and are omitted when
+   * any of the four values is missing/invalid.
+   */
+  private qualityAverageRow(q: QualityTest, lineName: string): string[] | null {
+    const samples = (q.samples || []).filter(s => !!s);
+    if (samples.length < 3) return null;
+    const valid = (pick: (s: QualitySample) => number | undefined | null): number | null => {
+      const all = samples.map(s => pick(s));
+      if (all.some(v => typeof v !== 'number' || !Number.isFinite(v))) return null;
+      return QualityCalculationUtil.average(all as number[]) ?? null;
+    };
+    const fmtAvg = (v: number | null | undefined): string => v === null || v === undefined ? '—' : String(Number(v.toFixed(2)));
+    const avgHeight = valid(s => s.actualHeight);
+    const avgWeight = valid(s => s.actualWeight);
+    const avgLoad = valid(s => s.load);
+    if (avgHeight === null || avgWeight === null || avgLoad === null) return null;
+    const avgCompression = QualityCalculationUtil.averageCompression(samples.map(s => s.compression));
+    return [
+      'AVERAGE', q.productName ?? '', lineName, q.testDate, '3 samples',
+      fmtAvg(avgHeight), '—', '—',
+      fmtAvg(avgWeight), '—', '—',
+      fmtAvg(avgLoad),
+      q.productAreaSnapshot != null ? String(q.productAreaSnapshot) : '—',
+      fmtAvg(avgCompression),
+      '—', '—'
+    ];
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2018,8 +2309,10 @@ export class ReportService {
       ['Samples Recorded', String(stats.recorded), 'samples'],
       ['Samples Assessed', String(stats.assessed), 'samples'],
       ['Sample Pass Rate', `${stats.passRate}%`, ''],
+      ['Total Released Output', this.fmtNum(stats.totalReleased), 'pieces'],
       ['Total Overtime', `${stats.totalOvertime}`, 'hours'],
-      ['Total Downtime', `${stats.totalDowntime}`, 'minutes']
+      ['Total Downtime', `${stats.totalDowntime}`, 'minutes'],
+      ['Time Efficiency', `${stats.timeEfficiency}`, '']
     ];
     y = this.drawTable(doc, [['Metric', 'Value', 'Unit']], summaryBody, y);
 
@@ -2031,12 +2324,20 @@ export class ReportService {
     if (p.productions.length === 0) {
       y = this.drawNoData(doc, y);
     } else {
-      const head = [['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'PP', 'Press', 'Produced', 'Released', 'OT(h)', 'DT(m)', 'DT Reason']];
+      const head = [['Date', 'Line', 'Product', 'Shift', 'Supervisor', 'PP', 'Press', 'Produced', 'OT(h)', 'DT(m)', 'DT Reason', 'Notes']];
       const body = this.buildProductionBody(p);
       y = this.drawTable(doc, head, body, y);
 
       y += 3;
       y = this.checkPageBreak(doc, y, 20, p);
+      y = this.drawSectionTitle(doc, 'Released Output', y);
+      const prodOutput = this.buildProductionOutput(p);
+      y = this.drawTable(doc, [['Date', 'Line', 'Product', 'Presses', 'Press Production', 'Released Output']],
+        prodOutput.map(po => [po.date, po.lineName, po.productName, this.fmtNum(po.presses), this.fmtNum(po.produced), this.fmtNum(po.releasedOutput)]), y);
+
+      y += 3;
+      y = this.checkPageBreak(doc, y, 20, p);
+      y = this.drawSectionTitle(doc, 'Production Totals', y);
       y = this.drawTable(doc, [['Metric', 'Value']], [
         ['Total Presses', this.fmtNum(stats.totalPresses)],
         ['Total Produced', this.fmtNum(stats.totalProduced)],
@@ -2054,7 +2355,7 @@ export class ReportService {
     if (p.materials.length === 0) {
       y = this.drawNoData(doc, y);
     } else {
-      const head = [['Date', 'Product', 'Mixes', 'Material', 'Unit', 'Theoretical', 'Actual', 'Variance', 'Unit Cost', 'Total Cost']];
+      const head = [['Date', 'Line', 'Product', 'Mixes', 'Material', 'Unit', 'Theoretical', 'Actual', 'Variance', 'Unit Cost', 'Total Cost']];
       const body = this.buildMaterialsBody(p);
       y = this.drawTable(doc, head, body, y);
 
@@ -2067,48 +2368,49 @@ export class ReportService {
       ], y);
     }
 
-    // ── Section 4: Quality ───────────────────────────────────────────────────
-    doc.addPage();
+    // ── Section 4: Quality (Management Summary) ───────────────────────────────
+    // The Complete report presents a concise management view (portrait) instead
+    // of repeating the detailed 16-col quality table — the dedicated Quality
+    // report keeps the full detail on its landscape pages.
+    doc.addPage('a4', 'portrait');
     y = 25;
     y = this.drawSectionTitle(doc, 'Quality', y);
 
     if (p.qualityTests.length === 0) {
       y = this.drawNoData(doc, y);
     } else {
-      const head = [['Date', 'Product', 'Line', 'Test Date', 'Sample', 'Act Ht', 'Std Ht', 'Ht Diff', 'Act Wt (kg)', 'Std Wt (kg)', 'Wt Diff (kg)', 'Load (kN)', 'Area (m²)', 'Compression', 'Comp Std', 'Result']];
-      const body = this.buildQualityBody(p);
-      y = this.drawTable(doc, head, body, y);
+      const mgmt = this.buildQualityManagementRows(p);
+      y = this.drawTable(doc,
+        [['Line', 'Product', 'Recorded', 'Assessed', 'Avg Height', 'Avg Weight (kg)', 'Avg Load (kN)', 'Avg Compression', 'Passed', 'Failed', 'Pass Rate']],
+        mgmt.map(m => [
+          m.lineName, m.productName,
+          String(m.recorded), String(m.assessed),
+          m.avgHeight != null ? String(m.avgHeight) : '—',
+          m.avgWeight != null ? String(m.avgWeight) : '—',
+          m.avgLoad != null ? String(m.avgLoad) : '—',
+          m.avgCompression != null ? String(m.avgCompression) : '—',
+          String(m.passed), String(m.failed),
+          `${m.passRate}%`
+        ]), y);
 
       y += 3;
       y = this.checkPageBreak(doc, y, 24, p);
-      y = this.drawTable(doc, [['Metric', 'Value']], [
-        ['Samples Recorded', String(stats.recorded)],
-        ['Samples Assessed', String(stats.assessed)],
-        ['Samples Passed', String(stats.passed)],
-        ['Samples Failed', String(stats.failed)],
-        ['Sample Pass Rate', `${stats.passRate}%`]
-      ], y);
+      y = this.drawSectionTitle(doc, 'Quality Summary', y);
+      y = this.drawQualityMetricsTable(doc, {
+        recorded: stats.recorded, assessed: stats.assessed,
+        passed: stats.passed, failed: stats.failed, passRate: stats.passRate
+      }, y);
     }
 
     // ── Section 5: Performance Summary ───────────────────────────────────────
-    doc.addPage();
+    doc.addPage('a4', 'portrait');
     y = 25;
     y = this.drawSectionTitle(doc, 'Performance Summary', y);
 
-    const productMap = this.buildMap(p.products);
-    const productProduction = new Map<string, number>();
-    p.productions.forEach(prod => {
-      const name = productMap.get(prod.productId) ?? 'Unknown';
-      productProduction.set(name, (productProduction.get(name) ?? 0) + (prod.produced || 0));
-    });
-
-    const perfBody: string[][] = [];
-    productProduction.forEach((produced, name) => {
-      perfBody.push([name, this.fmtNum(produced), 'pieces']);
-    });
-
-    if (perfBody.length > 0) {
-      y = this.drawTable(doc, [['Product', 'Produced', 'Unit']], perfBody, y);
+    const breakdown = this.buildProductBreakdown(p);
+    if (breakdown.length > 0) {
+      y = this.drawTable(doc, [['Product', 'Presses', 'Press Production', 'Released Output']],
+        breakdown.map(b => [b.productName, this.fmtNum(b.presses), this.fmtNum(b.produced), this.fmtNum(b.releasedOutput)]), y);
     } else {
       y = this.drawNoData(doc, y);
     }
@@ -2116,12 +2418,26 @@ export class ReportService {
     y += 5;
     y = this.checkPageBreak(doc, y, 20, p);
     y = this.drawSectionTitle(doc, 'Overall KPIs', y);
-    y = this.drawTable(doc, [['KPI', 'Value']], [
-      ['Production Efficiency', stats.totalPresses > 0 ? `${this.fmtNum(stats.totalProduced)} pieces / ${this.fmtNum(stats.totalPresses)} presses` : 'No data'],
+    y = this.drawTable(doc, [['KPI', 'Value']], this.buildOverallKpiRows(stats), y);
+  }
+
+  /**
+   * Complete report Overall KPIs. Press output is explicitly labeled as Output
+   * per Press (pieces / presses) — it is operational throughput, NOT an
+   * operational efficiency figure. Time Efficiency lives in the Executive
+   * Summary as a weighted SUM(run)/SUM(available) ratio.
+   */
+  private buildOverallKpiRows(stats: {
+    totalPresses: number; totalProduced: number; totalCost: number;
+    totalOvertime: number; totalDowntime: number;
+    passRate: string; passed: number; assessed: number;
+  }): string[][] {
+    return [
+      ['Output per Press', stats.totalPresses > 0 ? `${this.fmtNum(stats.totalProduced)} pieces / ${this.fmtNum(stats.totalPresses)} presses` : 'No data'],
       ['Quality Performance', `${stats.passRate}% sample pass rate (${stats.passed}/${stats.assessed} assessed samples passed)`],
       ['Material Cost', this.fmtCurrency(stats.totalCost)],
       ['Operational Time', `${stats.totalOvertime}h overtime, ${stats.totalDowntime}m downtime`]
-    ], y);
+    ];
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2137,9 +2453,9 @@ export class ReportService {
   }
 
   private drawLineOpsTable(doc: jsPDF, lines: ReportLineOpsRow[], y: number): number {
-    return this.drawTable(doc, [['Line', 'Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix', 'Cement (kg)', 'Sand (m³)', 'Agg. (m³)', 'Water (L)', 'DT (min)', 'Avail (min)', 'Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed']],
+    return this.drawTable(doc, [['Line', 'Pressed Product(s)', 'Released Product(s)', 'Shift', 'Presses', 'Produced', 'Released', 'Mix', 'Cement (kg)', 'Sand (m³)', 'Agg. (m³)', 'Water (L)', 'DT (min)', 'Avail (min)', 'Run (min)', 'Time Eff (%)', 'Samples', 'Passed', 'Failed']],
       lines.map(l => [
-        l.lineName, l.productLabel, l.shiftsLabel,
+        l.lineName, l.pressedProductsLabel, l.releasedProductsLabel, l.shiftsLabel,
         this.fmtNum(l.presses), this.fmtNum(l.produced), this.fmtNum(l.releasedOutput), this.fmtNum(l.mixCount),
         this.fmtNum(l.cementKg), this.fmtM3(l.sandM3), this.fmtM3(l.aggregateM3), this.fmtNum(l.waterL),
         this.fmtNum(l.downtimeMinutes), this.fmtNum(l.availableMinutes), this.fmtNum(l.actualRunMinutes),
@@ -2296,25 +2612,23 @@ export class ReportService {
     passed: number; failed: number; passRate: string;
     timeEfficiency: string;
   } {
-    let totalPresses = 0, totalProduced = 0, totalReleased = 0;
-    let totalOvertime = 0, totalDowntime = 0;
-
-    const sessionMap = this.buildSessionMap(p.sessions);
-    const lineEntries: { overtimeHours?: number, downtimeMinutes?: number }[] = [];
-
+    let totalPresses = 0, totalProduced = 0;
     p.productions.forEach(prod => {
       totalPresses += prod.presses || 0;
       totalProduced += prod.produced || 0;
-      totalReleased += prod.releasedOutput || 0;
-      const session = this.findSession(prod, sessionMap);
-      const lineEntry = session?.dailyLineTime?.find(d => d.lineId === prod.lineId);
-      totalOvertime += lineEntry?.overtimeHours || 0;
-      totalDowntime += lineEntry?.downtimeMinutes || 0;
-      if (lineEntry) lineEntries.push(lineEntry);
     });
 
+    // Released Output is an independent Output-Release aggregate — never
+    // production.releasedOutput. Time comes from the authoritative 390/day/line
+    // aggregation (never × products/sessions/records/lines). Total cost excludes
+    // demo (business-unverified) unit-costs.
+    const totalReleased = p.releases.reduce((s, r) => s + (r.releasedQuantity || 0), 0);
+    const time = this.timeAggregate(p);
+    const totalOvertime = time.totalOvertimeHours;
+    const totalDowntime = time.totalDowntimeMinutes;
+
     const totalMixes = p.materials.reduce((s, m) => s + (m.mixCount || 0), 0);
-    const totalCost = p.materials.reduce((s, m) => s + (m.totalCost || 0), 0);
+    const totalCost = p.materials.reduce((s, m) => s + this.effectiveRecordCost(p, m), 0);
     const qStats = this.qualityStats(p.qualityTests);
     const totalSamples = qStats.recorded;
     const recorded = qStats.recorded;
@@ -2322,8 +2636,8 @@ export class ReportService {
     const passed = qStats.passed;
     const failed = qStats.failed;
     const passRate = qStats.passRate;
-    
-    const timeEfficiency = EfficiencyUtil.calculateAggregateEfficiency(lineEntries).timeEfficiency.toFixed(1);
+
+    const timeEfficiency = time.timeEfficiency;
 
     return { totalPresses, totalProduced, totalReleased, totalOvertime, totalDowntime, totalMixes, totalCost, totalSamples, recorded, assessed, passed, failed, passRate, timeEfficiency };
   }
