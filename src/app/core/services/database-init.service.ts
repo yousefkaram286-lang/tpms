@@ -1,10 +1,11 @@
 ﻿import { Injectable, inject } from '@angular/core';
-import { Observable, forkJoin, of, from } from 'rxjs';
+import { Observable, forkJoin, of, from, throwError } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { StorageService } from './storage.service';
 import { STORE_NAMES, SEED_FLAG_KEY } from '../constants/storage.constants';
 import { OutputReleaseMigrationService, OUTPUT_RELEASE_MIGRATION_KEY } from './output-release-migration.service';
 import { MasterDataMigrationService } from './master-data-migration.service';
+import { MasterDataHealthService } from './master-data-health.service';
 import { computePiecesPerPressBackfill } from '../utils/pieces-per-press-migration.util';
 import {
   SEED_USERS,
@@ -43,15 +44,27 @@ export class DatabaseInitService {
   private storageService = inject(StorageService);
   private outputReleaseMigration = inject(OutputReleaseMigrationService);
   private masterDataMigration = inject(MasterDataMigrationService);
+  private masterDataHealth = inject(MasterDataHealthService);
 
   /**
    * Initializes the database connection and seeds data if it hasn't been seeded yet.
+   *
+   * LOCALSTORAGE SEED/MIGRATION FLAGS ARE NOT SUFFICIENT PROOF THAT INDEXEDDB
+   * DATA EXISTS. Before trusting the seed flag, the actual IndexedDB core
+   * master stores are assessed and, when a required store is empty, a SAFE
+   * ADDITIVE reconciliation restores only the approved missing baseline
+   * records. Reconciliation / IndexedDB failures are surfaced through the
+   * application error path (the returned Observable rejects) — a broken DB is
+   * never converted into a false 'ready' state.
    */
   initialize(): Observable<boolean> {
     return from(this.storageService.connect()).pipe(
       switchMap(() => {
         const isSeededV3 = localStorage.getItem(SEED_FLAG_KEY);
 
+        // Operational + factory-config migration chain. Every path ends at the
+        // Factory Configuration reconciliation so a single FIRST boot runs the
+        // complete intended migration chain exactly once (no second boot needed).
         const nextMigration = (): Observable<boolean> => {
           const isQualityMigrated = localStorage.getItem(QUALITY_MIGRATION_KEY);
           const isOutputMigrated = localStorage.getItem(OUTPUT_RELEASE_MIGRATION_KEY);
@@ -59,20 +72,23 @@ export class DatabaseInitService {
           const isAdmixtureDeactivated = localStorage.getItem(ADMIXTURE_DEACTIVATED_KEY);
           const isFactoryConfigMigrated = localStorage.getItem(FACTORY_CONFIG_MIGRATION_KEY);
 
-          const runPiecesPerPressMigration = (): Observable<boolean> => {
-            if (isPiecesPerPressMigrated !== 'true') {
-              console.log('[Init] Running PiecesPerPress backfill migration...');
-              return this.migratePiecesPerPress().pipe(switchMap(() => runAdmixtureDeactivation()));
+          const runFactoryConfigMigration = (): Observable<boolean> => {
+            if (isFactoryConfigMigrated === 'true') {
+              return of(true);
             }
-            return runAdmixtureDeactivation();
+            console.log('[Init] Running Factory Configuration reconciliation (Lines 1–5, conversions, Line↔Product mappings)...');
+            return this.migrateFactoryConfig().pipe(map(() => true));
           };
 
-          const runAdmixtureDeactivation = (): Observable<boolean> => {
-            if (isAdmixtureDeactivated !== 'true') {
-              console.log('[Init] Deactivating legacy Admixture material...');
-              return this.deactivateAdmixture().pipe(switchMap(() => runOutputMigration()));
+          const runMasterDataMigration = (): Observable<boolean> => {
+            if (this.masterDataMigration.isCompleted()) {
+              return runFactoryConfigMigration();
             }
-            return runOutputMigration();
+            console.log('[Init] Running Verified Factory Master Data migration...');
+            return this.masterDataMigration.migrate().pipe(
+              map(() => true),
+              switchMap(() => runFactoryConfigMigration())
+            );
           };
 
           const runOutputMigration = (): Observable<boolean> => {
@@ -91,32 +107,57 @@ export class DatabaseInitService {
             return runMasterDataMigration();
           };
 
-          const runMasterDataMigration = (): Observable<boolean> => {
-            if (this.masterDataMigration.isCompleted()) {
-              return of(true);
+          const runAdmixtureDeactivation = (): Observable<boolean> => {
+            if (isAdmixtureDeactivated !== 'true') {
+              console.log('[Init] Deactivating legacy Admixture material...');
+              return this.deactivateAdmixture().pipe(switchMap(() => runOutputMigration()));
             }
-            console.log('[Init] Running Verified Factory Master Data migration...');
-            return this.masterDataMigration.migrate().pipe(map(() => true));
+            return runOutputMigration();
           };
 
-          const runFactoryConfigMigration = (): Observable<boolean> => {
-            if (isFactoryConfigMigrated === 'true') {
-              return of(true);
+          const runPiecesPerPressMigration = (): Observable<boolean> => {
+            if (isPiecesPerPressMigrated !== 'true') {
+              console.log('[Init] Running PiecesPerPress backfill migration...');
+              return this.migratePiecesPerPress().pipe(switchMap(() => runAdmixtureDeactivation()));
             }
-            console.log('[Init] Running Factory Configuration reconciliation (Lines 1–5, conversions, Line↔Product mappings)...');
-            return this.migrateFactoryConfig().pipe(map(() => true));
+            return runAdmixtureDeactivation();
           };
 
           if (isQualityMigrated !== 'true') {
-            console.log('Migrating Quality Tests to V4 (adding decisionSource)...');
+            console.log('[Init] Migrating Quality Tests to V4 (adding decisionSource)...');
             return this.migrateQualityTests().pipe(switchMap(() => runPiecesPerPressMigration()));
           }
-          return runPiecesPerPressMigration().pipe(switchMap(() => runFactoryConfigMigration()));
+          return runPiecesPerPressMigration();
         };
+
+        // SAFE ADDITIVE recovery of missing approved master data (only when the
+        // actual IndexedDB core stores are incomplete). Reconciles even when the
+        // seed/migration flags claim completion. A failure is surfaced through
+        // the application error path — never silently turned into a false ready.
+        const recoverMasterDataIfNeeded = (): Observable<boolean> =>
+          this.masterDataHealth.assess().pipe(
+            switchMap(health => {
+              if (health.coreHealthy) {
+                return of(true);
+              }
+              console.log(
+                `[Init] Core master data incomplete (${health.missingCore.join(', ')}). Running additive recovery...`
+              );
+              return this.masterDataHealth.reconcile().pipe(
+                switchMap(success => success
+                  ? of(true)
+                  : throwError(() => new Error('Master-data recovery failed. Core master data is incomplete.'))
+                )
+              );
+            })
+          );
+
+        const seedThenRecover = (): Observable<boolean> =>
+          recoverMasterDataIfNeeded().pipe(switchMap(() => nextMigration()));
 
         if (isSeededV3 === 'true') {
           console.log('IndexedDB v3 already seeded.');
-          return nextMigration();
+          return seedThenRecover();
         }
 
         const isSeededV2 = localStorage.getItem('tpms_db_seeded_v2');
@@ -138,7 +179,9 @@ export class DatabaseInitService {
       }),
       catchError(error => {
         console.error('Database initialization failed:', error);
-        return of(true);
+        // A broken / unrecoverable database is surfaced through the application
+        // error path rather than being converted into a false 'ready' state.
+        return throwError(() => error);
       })
     );
   }
