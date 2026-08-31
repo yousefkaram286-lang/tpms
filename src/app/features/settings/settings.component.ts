@@ -114,6 +114,7 @@ export class SettingsComponent {
     { path: 'machines', label: 'Machines' },
     { path: 'production-config', label: 'Production Config' },
     { path: 'recipes', label: 'Recipes' },
-    { path: 'unit-costs', label: 'Unit Costs' }
+    { path: 'unit-costs', label: 'Unit Costs' },
+    { path: 'backup', label: 'Backup' }
   ];
 }

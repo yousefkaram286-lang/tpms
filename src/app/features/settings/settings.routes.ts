@@ -14,7 +14,8 @@ export const SETTINGS_ROUTES: Routes = [
       { path: 'machines', loadComponent: () => import('./machines/machines.component').then(m => m.MachinesComponent) },
       { path: 'recipes', loadComponent: () => import('./recipes/recipes.component').then(m => m.RecipesComponent) },
       { path: 'production-config', loadComponent: () => import('./product-machine/product-machine.component').then(m => m.ProductMachineComponent) },
-      { path: 'unit-costs', loadComponent: () => import('./unit-costs/unit-costs.component').then(m => m.UnitCostsComponent) }
+      { path: 'unit-costs', loadComponent: () => import('./unit-costs/unit-costs.component').then(m => m.UnitCostsComponent) },
+      { path: 'backup', loadComponent: () => import('./backup/backup.component').then(m => m.BackupComponent) }
     ]
   }
 ];

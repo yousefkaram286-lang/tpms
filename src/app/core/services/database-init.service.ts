@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+﻿import { Injectable, inject } from '@angular/core';
 import { Observable, forkJoin, of, from } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { StorageService } from './storage.service';
@@ -27,6 +27,15 @@ import { computeFactoryConfigMigration } from '../utils/factory-config-migration
 /** localStorage flag for the business-confirmed factory configuration reconciliation (Lines 1–5, conversions, Line↔Product mappings). */
 export const FACTORY_CONFIG_MIGRATION_KEY = 'tpms_factory_config_v6_migrated';
 
+/** localStorage flag for the quality snapshot migration (v4). */
+export const QUALITY_MIGRATION_KEY = 'tpms_db_quality_migrated_v4';
+
+/** localStorage flag for the PiecesPerPress backfill migration. */
+export const PIECES_PER_PRESS_MIGRATION_KEY = 'tpms_db_piecesperpress_migrated';
+
+/** localStorage flag for the admixture deactivation migration. */
+export const ADMIXTURE_DEACTIVATED_KEY = 'tpms_db_admixture_deactivated';
+
 @Injectable({
   providedIn: 'root'
 })
@@ -44,10 +53,10 @@ export class DatabaseInitService {
         const isSeededV3 = localStorage.getItem(SEED_FLAG_KEY);
 
         const nextMigration = (): Observable<boolean> => {
-          const isQualityMigrated = localStorage.getItem('tpms_db_quality_migrated_v4');
+          const isQualityMigrated = localStorage.getItem(QUALITY_MIGRATION_KEY);
           const isOutputMigrated = localStorage.getItem(OUTPUT_RELEASE_MIGRATION_KEY);
-          const isPiecesPerPressMigrated = localStorage.getItem('tpms_db_piecesperpress_migrated');
-          const isAdmixtureDeactivated = localStorage.getItem('tpms_db_admixture_deactivated');
+          const isPiecesPerPressMigrated = localStorage.getItem(PIECES_PER_PRESS_MIGRATION_KEY);
+          const isAdmixtureDeactivated = localStorage.getItem(ADMIXTURE_DEACTIVATED_KEY);
           const isFactoryConfigMigrated = localStorage.getItem(FACTORY_CONFIG_MIGRATION_KEY);
 
           const runPiecesPerPressMigration = (): Observable<boolean> => {
@@ -149,14 +158,14 @@ export class DatabaseInitService {
           });
 
         if (updates.length === 0) {
-          localStorage.setItem('tpms_db_quality_migrated_v4', 'true');
+          localStorage.setItem(QUALITY_MIGRATION_KEY, 'true');
           return of(true);
         }
 
         return forkJoin(updates).pipe(
           tap(() => {
             console.log(`Migrated ${updates.length} quality tests with LEGACY_AUTO_CALCULATED decisionSource.`);
-            localStorage.setItem('tpms_db_quality_migrated_v4', 'true');
+            localStorage.setItem(QUALITY_MIGRATION_KEY, 'true');
           }),
           map(() => true),
           catchError(error => {
@@ -275,7 +284,7 @@ export class DatabaseInitService {
         }
 
         if (result.migrated.length === 0) {
-          localStorage.setItem('tpms_db_piecesperpress_migrated', 'true');
+          localStorage.setItem(PIECES_PER_PRESS_MIGRATION_KEY, 'true');
           return of(true);
         }
 
@@ -288,7 +297,7 @@ export class DatabaseInitService {
         return forkJoin(updates).pipe(
           tap(() => {
             console.log(`PiecesPerPress backfill complete: ${result.migrated.length} migrated, ${result.conflicts.length} conflicts.`);
-            localStorage.setItem('tpms_db_piecesperpress_migrated', 'true');
+            localStorage.setItem(PIECES_PER_PRESS_MIGRATION_KEY, 'true');
           }),
           map(() => true),
           catchError(error => {
@@ -368,7 +377,7 @@ export class DatabaseInitService {
         );
 
         if (admixtures.length === 0) {
-          localStorage.setItem('tpms_db_admixture_deactivated', 'true');
+          localStorage.setItem(ADMIXTURE_DEACTIVATED_KEY, 'true');
           return of(true);
         }
 
@@ -380,7 +389,7 @@ export class DatabaseInitService {
         return forkJoin(updates).pipe(
           tap(() => {
             console.log(`Deactivated ${updates.length} legacy Admixture material(s).`);
-            localStorage.setItem('tpms_db_admixture_deactivated', 'true');
+            localStorage.setItem(ADMIXTURE_DEACTIVATED_KEY, 'true');
           }),
           map(() => true),
           catchError(error => {
