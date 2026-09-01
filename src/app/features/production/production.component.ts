@@ -31,6 +31,7 @@ import { LineProductMapping } from '../../core/models/line-product.model';
 import { ProductionViewDialogComponent } from './production-view-dialog.component';
 import { ProductionUtil, SubmissionGuard } from '../../core/utils/production.util';
 import { MasterDataUtil } from '../../core/utils/master-data.util';
+import { toLocalCalendarString } from '../../core/utils/date.util';
 
 const DOWNTIME_REASONS = [
   'Machine Breakdown',
@@ -869,12 +870,14 @@ export class ProductionComponent implements OnInit {
     this.addItem();
   }
 
-  createItem(): FormGroup {
+  createItem(recordId?: string, originalProductId?: string): FormGroup {
     return this.fb.group({
       productId: ['', Validators.required],
       piecesPerPress: [0, Validators.required],
       presses: [0, [Validators.required, Validators.min(0)]],
-      produced: [0, Validators.required]
+      produced: [0, Validators.required],
+      recordId: [recordId || null],
+      originalProductId: [originalProductId || null]
     });
   }
 
@@ -943,12 +946,13 @@ export class ProductionComponent implements OnInit {
       }
     }
 
-    // Reset items because machine config might change
+    // Update product selection if it's no longer allowed on the new line.
+    // Do NOT refresh PiecesPerPress from master — historical snapshot is preserved
+    // unless the product is intentionally changed via the product dropdown.
     this.items.controls.forEach((_, i) => {
       if (!this.isProductAllowed(this.items.at(i).get('productId')?.value)) {
         this.items.at(i).get('productId')?.setValue('');
       }
-      this.updateRowConfig(i);
     });
   }
 
@@ -980,7 +984,8 @@ export class ProductionComponent implements OnInit {
   }
 
   onMachineChange(): void {
-    this.items.controls.forEach((_, i) => this.updateRowConfig(i));
+    // Machine change does not affect PiecesPerPress — historical snapshot is preserved
+    // unless the product is intentionally changed via the product dropdown.
   }
 
   onProductChange(index: number): void {
@@ -990,6 +995,8 @@ export class ProductionComponent implements OnInit {
   private updateRowConfig(index: number): void {
     const row = this.items.at(index);
     const productId = row.get('productId')?.value;
+    const originalProductId = row.get('originalProductId')?.value;
+    const productChanged = originalProductId !== null && productId !== originalProductId;
 
     if (!productId) {
       row.get('piecesPerPress')?.setValue(0);
@@ -997,7 +1004,15 @@ export class ProductionComponent implements OnInit {
       return;
     }
 
-    // PiecesPerPress is supplied by Product master data.
+    // Preserve historical PiecesPerPress snapshot when product is unchanged.
+    // Only fetch from Product master when the product is NEW or intentionally CHANGED.
+    if (!productChanged) {
+      // Product unchanged — keep the historical piecesPerPress snapshot from the record.
+      this.calculateRowProduced(index);
+      return;
+    }
+
+    // Product is new or changed — fetch current master PiecesPerPress.
     const product = this.productsMap.get(productId);
     const pieces = MasterDataUtil.piecesPerPressOf(product);
 
@@ -1135,24 +1150,22 @@ export class ProductionComponent implements OnInit {
 
   /**
    * Builds Production records. ProducedQuantity is ALWAYS recomputed from
-   * NumberOfPresses × PiecesPerPress (snapshot); form-supplied values are ignored.
-   *
-   * New entries use deterministic record ids (sessionId:index) so retries of the
-   * same submission produce identical primary keys — IndexedDB rejects the duplicate.
-   * Edit mode reuses existing record ids by consuming them in FIFO order so that
-   * same-product repeated rows are handled correctly.
-   */
+* NumberOfPresses × PiecesPerPress (snapshot); form-supplied values are ignored.
+    *
+    * Each form item carries its stable persisted recordId. Existing items are
+    * matched by recordId to preserve identity across reordering, insertion,
+    * and removal. New items receive a deterministic sessionId:index id.
+    */
   private buildItemRecords(sessionId: string, isoDate: string, formValue: any): Production[] {
     const existingItems = this.editingSessionId
       ? this.history.filter(h => h.sessionId === this.editingSessionId)
       : [];
-    const remaining = [...existingItems];
+    const existingById = new Map(existingItems.map(item => [item.id, item]));
 
     return formValue.items.map((item: any, index: number) => {
-      let existing: Production | undefined;
-      if (remaining.length > 0) {
-        existing = remaining.shift();
-      }
+      // Use the stable recordId from the form if present (edit mode with existing record)
+      const recordId = item.recordId;
+      const existing = recordId ? existingById.get(recordId) : undefined;
       const createdAt = existing?.createdAt || new Date().toISOString();
 
       return this.productionService.createProductionRecord({
@@ -1365,18 +1378,18 @@ export class ProductionComponent implements OnInit {
      // Enable/disable overtime hours
      this.onOvertimeChange();
      
-     // Populate items array
-     this.items.clear();
-     sessionItems.forEach(item => {
-        const group = this.createItem();
-        group.patchValue({
-           productId: item.productId,
-           piecesPerPress: item.piecesPerPress,
-           presses: item.presses,
-           produced: item.produced
-        });
-        this.items.push(group);
-     });
+// Populate items array
+      this.items.clear();
+      sessionItems.forEach(item => {
+         const group = this.createItem(item.id, item.productId);
+         group.patchValue({
+            productId: item.productId,
+            piecesPerPress: item.piecesPerPress,
+            presses: item.presses,
+            produced: item.produced
+         });
+         this.items.push(group);
+      });
      
      // Populate daily line time
      this.dailyLineTime.clear();
@@ -1586,7 +1599,7 @@ export class ProductionComponent implements OnInit {
   }
 
   private formatDate(date: Date): string {
-    return date.toISOString().split('T')[0];
+    return toLocalCalendarString(date);
   }
 
   private generateId(prefix: string): string {

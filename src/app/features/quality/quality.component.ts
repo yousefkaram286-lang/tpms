@@ -27,6 +27,7 @@ import { Line } from '../../core/models/line.model';
 import { MasterDataUtil } from '../../core/utils/master-data.util';
 import { QualityCalculationUtil, resolveQualitySnapshotBasis } from '../../core/utils/quality-calculation.util';
 import { SubmissionGuard } from '../../core/utils/production.util';
+import { toLocalCalendarString } from '../../core/utils/date.util';
 import { forkJoin } from 'rxjs';
 
 type EventResult = 'PASS' | 'FAIL' | 'CONFIGURATION_REQUIRED' | 'PENDING';
@@ -1253,6 +1254,6 @@ export class QualityComponent implements OnInit, OnDestroy {
   }
 
   private formatDate(date: Date): string {
-    return date.toISOString().split('T')[0];
+    return toLocalCalendarString(date);
   }
 }
